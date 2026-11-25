@@ -134,7 +134,7 @@ def build_market_snapshot(
         hint = float(analysis_hint)
         if ref > 0 and hint > 0:
             rel_gap = abs(ref - hint) / ref
-            if rel_gap > 0.35:
+            if rel_gap > MAX_ANCHOR_GAP:
                 anchor_conflict = True
                 anchor_conflict_reason = (
                     f"reference_price ({ref:.4f}) and analysis_price_hint ({hint:.4f}) "
@@ -153,10 +153,29 @@ def build_market_snapshot(
         "price_anchor_missing": reference_price is None,
         "price_anchor_conflict": anchor_conflict,
         "price_anchor_conflict_reason": anchor_conflict_reason,
+        "reference_price_time": (quote or {}).get("quoted_at"),
     }
 
 
 VERIFIED_CLOSE_SOURCE = "verified_close"
+# Prices that describe the market but are not executable quotes: LIMIT orders only.
+NON_EXECUTABLE_SOURCES = frozenset({VERIFIED_CLOSE_SOURCE, "finnhub_quote"})
+MAX_ANCHOR_GAP = 0.35
+MIN_ANCHOR_GAP = 0.05
+
+
+def stale_anchor_gap_limit(daily_volatility: Any) -> float:
+    """How far a prior close may sit from the observed price: two daily sigmas, within [5%, 35%]."""
+    vol = _to_float(daily_volatility)
+    if vol is None or vol <= 0:
+        return MAX_ANCHOR_GAP
+    return min(MAX_ANCHOR_GAP, max(MIN_ANCHOR_GAP, 2.0 * vol))
+
+
+def reference_quote_from_state(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The run's point-in-time quote, if the analysis date was today."""
+    quote = (state.get("price_integrity") or {}).get("quote")
+    return dict(quote) if isinstance(quote, dict) and _to_float(quote.get("reference_price")) else None
 
 
 def verified_close_from_state(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -165,7 +184,8 @@ def verified_close_from_state(state: Dict[str, Any]) -> Optional[Dict[str, Any]]
     close = _to_float(context.get("last_close"))
     if close is None or close <= 0:
         return None
-    return {"value": close, "date": str(context.get("last_close_date") or ""), "source": str(context.get("source") or "")}
+    return {"value": close, "date": str(context.get("last_close_date") or ""), "source": str(context.get("source") or ""),
+            "daily_volatility": _to_float(context.get("daily_volatility"))}
 
 
 def apply_verified_close_fallback(
@@ -197,7 +217,7 @@ def apply_verified_close_fallback(
     hint = _to_float(snap.get("analysis_price_hint"))
     if hint and hint > 0:
         gap = abs(close - hint) / close
-        if gap > 0.35:
+        if gap > stale_anchor_gap_limit(verified_close.get("daily_volatility")):
             snap["price_anchor_conflict"] = True
             snap["price_anchor_conflict_reason"] = (
                 f"reference_price ({close:.4f}) and analysis_price_hint ({hint:.4f}) diverge by {gap:.1%}"

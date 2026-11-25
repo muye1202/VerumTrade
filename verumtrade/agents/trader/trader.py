@@ -13,7 +13,7 @@ from verumtrade.agents.trader.decision_brief import (
 from verumtrade.agents.utils.agent_runtime.evidence_graph import format_evidence_projection
 from verumtrade.agents.utils.agent_runtime.time_horizon import get_time_horizon_spec
 from verumtrade.dataflows.config import get_config
-from verumtrade.execution.decision_guard import build_market_snapshot
+from verumtrade.execution.decision_guard import build_market_snapshot, reference_quote_from_state
 from verumtrade.graph.debate_schema import (
     citable_evidence_ids_from_state,
     degrade_or_raise,
@@ -47,7 +47,7 @@ def create_trader(llm, memory):
         market_snapshot = state.get("market_snapshot", {}) or build_market_snapshot(
             symbol=company_name,
             market_report=market_research_report,
-            quote=None,
+            quote=reference_quote_from_state(state),
             structured_decision=None,
             snapshot_source=get_config().get("decision_snapshot_source", "executor_quote_first"),
         )
@@ -206,7 +206,7 @@ Hard rules:
 - If catalyst action is freeze_new_buys, risk_judge_review, reduce_position, or exit_review, it overrides normal bullish reasoning.
 - If the market is closed, do not use MARKET orders.
 - All prices must be anchored to market_snapshot.reference_price.
-- If market_snapshot.source is "verified_close", the reference is the last close on reference_price_date, not a live quote: use LIMIT orders only, never MARKET.
+- If market_snapshot.source is "verified_close" (last close on reference_price_date) or "finnhub_quote" (no bid/ask), the reference is not executable: use LIMIT orders only, never MARKET.
 - Stop loss represents thesis invalidation, not an arbitrary percentage distance.
 - Take profit must be tied to scenario target, resistance, or reward/risk logic.
 - If SCENARIO ANALYSIS status is incomplete, do not supply price levels it withheld: keep ACTION HOLD and state what is missing.

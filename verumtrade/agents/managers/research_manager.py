@@ -11,7 +11,7 @@ from verumtrade.agents.utils.agent_runtime.context_budget import (
     prompt_diagnostics,
 )
 from verumtrade.agents.utils.agent_runtime.evidence_graph import format_evidence_projection
-from verumtrade.execution.decision_guard import build_market_snapshot
+from verumtrade.execution.decision_guard import build_market_snapshot, reference_quote_from_state
 from verumtrade.research.controller import controller_settings, research_controller_enabled
 from verumtrade.research.requests import (
     apply_manager_requests,
@@ -50,7 +50,7 @@ def create_research_manager(llm, memory):
         market_snapshot = state.get("market_snapshot") or build_market_snapshot(
             symbol=state.get("company_of_interest", ""),
             market_report=market_research_report,
-            quote=None,
+            quote=reference_quote_from_state(state),
             structured_decision=None,
             snapshot_source=config.get("decision_snapshot_source", "executor_quote_first"),
         )

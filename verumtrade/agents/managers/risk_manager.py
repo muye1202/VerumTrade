@@ -16,7 +16,7 @@ from verumtrade.agents.utils.agent_runtime.evidence_graph import (
     format_evidence_projection,
 )
 from verumtrade.agents.trader.decision_brief import build_trader_plan_v1
-from verumtrade.execution.decision_guard import build_market_snapshot
+from verumtrade.execution.decision_guard import build_market_snapshot, reference_quote_from_state
 from verumtrade.agents.utils.market_data.macro_regime import format_macro_regime_markdown
 from verumtrade.agents.utils.market_data.pullback_vulnerability import (
     format_pullback_vulnerability_markdown,
@@ -76,7 +76,7 @@ def create_risk_manager(llm, memory):
         market_snapshot = state.get("market_snapshot", {}) or build_market_snapshot(
             symbol=company_name,
             market_report=market_research_report,
-            quote=None,
+            quote=reference_quote_from_state(state),
             structured_decision=None,
             snapshot_source=config.get("decision_snapshot_source", "executor_quote_first"),
         )
@@ -311,6 +311,7 @@ MODE SELECTION (decision_version <-> execution_intent) — READ CAREFULLY, THIS 
   - `decision_version: "v2"` PAIRED WITH `execution_intent: "wait_for_trigger"` — a conditional plan that REQUIRES a non-empty `execution_plan` of trigger branches.
 - NEVER emit `v1` with `wait_for_trigger`. NEVER emit `v2` with `act_now`. NEVER emit `v2` with an empty `execution_plan`.
 - If you want to be CAUTIOUS but you do NOT have a concrete conditional trigger (a specific price/volume/schedule/event to wait for), DO NOT use v2. Use `v1` + `act_now` + `action: "HOLD"` — a deliberate decision to take no position now. This is the correct, simplest way to express "wait and see" / conservative caution, and it is preferred over a half-specified v2 plan.
+- In v2, `default_action` is what happens when NO branch condition is met: use null (no order) or a HOLD template. Never a BUY/SELL, and never the id of a conditional order branch.
 - Only use `v2` when you can name at least ONE concrete `execution_plan` branch with real `conditions` (price/volume/schedule/event) AND a complete `action_template`.
 - Treat Trader intent as primary mode selector; only override when hard constraints require it.
 - If you override Trader mode, include `override_reason` in canonical JSON and explain override in narrative.
@@ -379,7 +380,7 @@ Use `decision_version: "v2"` for conditional scenario playbooks:
       }}
     }}
   ],
-  "default_action": "post_earnings_breakout",
+  "default_action": null,
   "time_horizon": "{holding_text}",
   "confidence": "MEDIUM",
   "rationale": "Scenario-based plan for post-event execution.",

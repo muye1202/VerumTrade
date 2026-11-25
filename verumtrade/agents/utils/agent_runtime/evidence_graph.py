@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any, Dict, List, Literal, TypedDict
 
+from verumtrade.research.price_integrity import format_price_integrity
 from verumtrade.agents.analysts.workbench import normalize_ledger
 from verumtrade.agents.utils.agent_runtime.context_budget import cap_section, get_budget_settings
 from verumtrade.graph.evidence_ledger_schema import (
@@ -626,6 +627,9 @@ def format_evidence_projection(
     limit = int(max_chars or settings["section_max_chars_report"] * 2)
     title = str(audience).replace("_", " ").title()
     lines = [f"# Evidence Graph Projection: {title}"]
+    integrity = format_price_integrity((state or {}).get("price_integrity"))
+    if integrity:
+        lines.append(integrity)
     _append_evidence_ledger(lines, state or {})
     _append_contested_issues(lines, state or {})
     _append_catalyst_risk_snapshot(lines, state or {})

@@ -28,6 +28,7 @@ class Propagator:
         macro_regime: Optional[Dict[str, Any]] = None,
         pullback_vulnerability: Optional[Dict[str, Any]] = None,
         sector_read_through: Optional[Dict[str, Any]] = None,
+        price_integrity: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Create the initial state for the agent graph.
 
@@ -58,6 +59,10 @@ class Propagator:
             )
 
             sector_read_through = build_sector_read_through(company_name, str(trade_date))
+        if price_integrity is None:
+            from verumtrade.research.price_integrity import build_price_integrity
+
+            price_integrity = build_price_integrity(company_name, str(trade_date))
         return {
             "messages": [("human", company_name)],
             "portfolio_context": portfolio_context,
@@ -85,6 +90,7 @@ class Propagator:
             "research_controller_log": [],
             "swing_thesis": {},
             "swing_thesis_validation": {},
+            "price_integrity": price_integrity or {},
             "price_context": {},
             "thesis_reference_price": {},
             "expectation_snapshot": {},

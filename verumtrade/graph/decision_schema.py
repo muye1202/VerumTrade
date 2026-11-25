@@ -448,12 +448,26 @@ def validate_v2_decision(
             if default_branch_id and default_branch_id not in branch_ids:
                 raise ValueError("default_action branch id not found in execution_plan.")
             norm["default_action"] = default_branch_id or None
+            target = next((b for b in branches if b["branch_id"] == default_branch_id), None)
+            if target and _is_order(target["action_template"]) and _is_conditional(target["conditions"]):
+                # The default is what happens when no trigger fires; a conditional order is not that.
+                norm["default_action"] = None
+                norm["default_action_note"] = (
+                    f"default_action '{default_branch_id}' named a conditional order branch; "
+                    "cleared so no order is the default while its conditions are unmet"
+                )
         elif isinstance(default_action, dict):
             norm["default_action"] = _normalize_action_template(
                 default_action,
                 ticker=ticker,
                 require_action=True,
             )
+            waiting = str(decision.get("execution_intent") or "").strip().lower() == "wait_for_trigger"
+            if _is_order(norm["default_action"]) and (plan_mode != "IMMEDIATE" or waiting):
+                raise ValueError(
+                    "default_action must be null or HOLD in a conditional plan: it applies when no branch "
+                    "condition is met, so it cannot be a BUY or SELL. Put the order in an execution_plan branch."
+                )
         elif default_action is None:
             norm["default_action"] = None
         else:
@@ -492,6 +506,22 @@ def validate_v2_decision(
         return None, str(e)
 
     return norm, None
+
+
+def _is_order(template: Any) -> bool:
+    return isinstance(template, dict) and str(template.get("action") or "").strip().upper() in {"BUY", "SELL"}
+
+
+def _is_conditional(cond: Dict[str, Any]) -> bool:
+    schedule = cond.get("schedule") or {}
+    return bool(
+        cond.get("price")
+        or cond.get("volume")
+        or cond.get("event_conditions")
+        or schedule.get("valid_from")
+        or schedule.get("valid_to")
+        or str(schedule.get("session_constraint", "ANY")).upper() != "ANY"
+    )
 
 
 def _int_or_none(value: Any) -> Optional[int]:

@@ -107,6 +107,9 @@ DEFAULT_CONFIG = {
         "enabled": _env_flag("VERUMTRADE_THESIS_STORE_ENABLED", True),
         "path": os.getenv("VERUMTRADE_THESIS_STORE_PATH", ""),
     },
+    # When true, check split adjustment in code (two vendors) and fetch a current quote when the
+    # analysis date is today, once per run. Degrades to no-op when data is unavailable.
+    "enable_price_integrity": _env_flag("VERUMTRADE_ENABLE_PRICE_INTEGRITY", True),
     # When true, build the cross-asset/regime/positioning "macro_regime" context bus once per
     # run and inject it into the news / catalyst / risk nodes (Tier-0 pullback-risk upgrade).
     # Reuses the discovery-lane snapshot builder; degrades to no-op when data is unavailable.
