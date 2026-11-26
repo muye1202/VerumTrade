@@ -183,8 +183,9 @@ Agents would get a `news_known_as_of(ticker, decision_ts)` bundle sorted by `kno
   after the 2025 spin-off). Coverage is skewed to outlets GDELT crawls, and some paywalled wires (Reuters, Bloomberg)
   are thin. We store only metadata. Article bodies remain publisher copyright.
 * **SEC fair access:** ≤ 10 req/s, and the SEC asks for a User-Agent that **names an organisation and a contact
-  email**. That conflicts with our "generic UA, no personal details" rule. The user must choose what contact to declare
-  (e.g. a project alias address) before any SEC fetch runs in the pipeline. The probe used a placeholder.
+  email**. No registration or key is needed. **Decided (2026-11-25):** SEC fetchers read the header from the
+  `SEC_USER_AGENT` env var in the main `.env` (a project alias plus contact email). Never hard-code or log it. The
+  research probe used a placeholder.
 * **Reddit / Arctic Shift:** this is a community-run, free service (a single maintainer, with no SLA or uptime
   guarantee). Content rights sit with Reddit and its users. Keep it internal, don't redistribute raw text in the public
   repo or demo, and honour deletions. The Reddit Data API terms also bar using content to train models.
@@ -202,7 +203,7 @@ Agents would get a `news_known_as_of(ticker, decision_ts)` bundle sorted by `kno
 
 1. Build a GDELT DOC + SEC 8-K fetcher into the backtest's one-time download, using the PIT columns above.
 2. Run an Arctic Shift API pull for the 32 (ticker, date) pairs and judge whether volume is enough before considering dumps.
-3. Decide the SEC User-Agent contact string.
+3. Read `SEC_USER_AGENT` from `.env` in the SEC fetcher (the value is already set).
 4. Optionally test whether the repo's existing Massive/AV keys return 2026-03 news (a 1–2 call check, run locally without printing keys).
 
 ## Sources
