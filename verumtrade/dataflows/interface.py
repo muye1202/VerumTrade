@@ -379,6 +379,10 @@ def route_to_vendor(method: str, *args, **kwargs):
     attempts: list[dict] = []
 
     for vendor in fallback_vendors:
+        # Fallbacks only fill in when every configured (primary) vendor came back empty;
+        # a multi-vendor config collects from its primaries, not from the fallbacks too.
+        if results and vendor not in primary_vendors:
+            break
         if vendor not in VENDOR_METHODS[method]:
             if vendor in primary_vendors:
                 logger.info(

@@ -266,3 +266,60 @@ def test_router_exposes_new_vendors():
     assert "gdelt" in interface.VENDOR_METHODS["get_global_news"]
     assert "gdelt" in interface.VENDOR_METHODS["get_news_sentiment"]
     assert set(interface.VENDOR_METHODS["get_social_posts"]) == {"arctic_shift", "bluesky"}
+
+
+def test_default_news_vendors_are_point_in_time():
+    from verumtrade.default_config import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["tool_vendors"]["get_news"] == "gdelt,sec_edgar"
+    assert DEFAULT_CONFIG["tool_vendors"]["get_global_news"] == "gdelt"
+    # Insider tools share the news_data category and must keep their vendor.
+    assert DEFAULT_CONFIG["data_vendors"]["news_data"] == "alpha_vantage"
+
+
+def _fake_vendors(monkeypatch, behaviour):
+    from verumtrade.dataflows import interface
+
+    calls = []
+
+    def make(name):
+        def impl(ticker, start_date, end_date):
+            calls.append(name)
+            outcome = behaviour[name]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        impl.__name__ = f"fake_{name}"
+        return impl
+
+    monkeypatch.setitem(interface.VENDOR_METHODS, "get_news", {name: make(name) for name in behaviour})
+    monkeypatch.setattr(interface, "get_config", lambda: {"tool_vendors": {"get_news": "gdelt,sec_edgar"},
+                                                          "context_budget_mode": "off"})
+    return interface, calls
+
+
+def test_multi_vendor_config_collects_primaries_without_fallbacks(monkeypatch):
+    interface, calls = _fake_vendors(
+        monkeypatch, {"alpha_vantage": "AV", "gdelt": "G", "sec_edgar": "S", "openai": "LLM"}
+    )
+    out = interface.route_to_vendor("get_news", "MU", "2026-03-18", "2026-03-25")
+    assert calls == ["gdelt", "sec_edgar"]
+    assert out == "G\nS"
+
+
+def test_fallbacks_used_only_when_all_primaries_fail(monkeypatch):
+    interface, calls = _fake_vendors(
+        monkeypatch,
+        {"alpha_vantage": "AV", "gdelt": RuntimeError("throttled"), "sec_edgar": RuntimeError("down"), "openai": "LLM"},
+    )
+    out = interface.route_to_vendor("get_news", "MU", "2026-03-18", "2026-03-25")
+    assert calls == ["gdelt", "sec_edgar", "alpha_vantage"]
+    assert out == "AV"
+
+
+def test_gdelt_global_empty_raises_for_fallback(monkeypatch):
+    from verumtrade.dataflows.vendors.gdelt import gdelt_vendor
+
+    monkeypatch.setattr(gdelt_vendor, "_client", _client(lambda url, params: FakeResponse({})))
+    with pytest.raises(RuntimeError):
+        gdelt_vendor.get_global_news_gdelt("2026-03-25", 3, 5)

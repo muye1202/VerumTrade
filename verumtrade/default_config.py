@@ -187,6 +187,10 @@ DEFAULT_CONFIG = {
 
     # Tool-level configuration (takes precedence over category-level)
     "tool_vendors": {
+        # Point-in-time news by default: GDELT headlines plus the issuer's own 8-K filings.
+        # (Set per tool because the news_data category also covers insider tools.)
+        "get_news": "gdelt,sec_edgar",
+        "get_global_news": "gdelt",
         # Example: "get_stock_data": "alpha_vantage",  # Override category default
         # Example: "get_news": "openai",               # Override category default
     },

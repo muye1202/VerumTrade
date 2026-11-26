@@ -211,9 +211,14 @@ point-in-time rule above, with the cutoff set by `point_in_time_cutoff_et`, defa
 | `arctic_shift` | `get_social_posts` (new `social_data` category) | `vendors/arctic_shift/arctic_shift_vendor.py` | `created_utc`. Score is shown only if `retrieved_on` ≤ cutoff |
 | `bluesky` | `get_social_posts` | `vendors/bluesky/bluesky_vendor.py` | max(`createdAt`, `indexedAt`). Likes are dropped |
 
-* `data_vendors.social_data` defaults to `"arctic_shift,bluesky"` (it collects from both). `news_data` still defaults
-  to `alpha_vantage`. GDELT and SEC now come before the OpenAI synthesis fallback, and either can be selected directly,
-  e.g. `"gdelt,sec_edgar"`.
+* **Defaults:**
+  * `tool_vendors.get_news` is `"gdelt,sec_edgar"` and `tool_vendors.get_global_news` is `"gdelt"`. These are set per
+    tool because `news_data` (still `alpha_vantage`) also drives the insider tools.
+  * `data_vendors.social_data` is `"arctic_shift,bluesky"`.
+  * In a comma list, every listed vendor is collected. Fallback vendors (Alpha Vantage, Finnhub, OpenAI synthesis, …)
+    run only when **all** listed vendors fail or come back empty. Before this change, the router also ran and merged
+    every fallback vendor whenever the config listed more than one vendor.
+  * GDELT market-wide news raises on an empty result so the router falls back.
 * The sentiment bundle now includes a `social_posts` section. The social analyst gets `get_social_posts`.
 * SEC requests use `SEC_USER_AGENT` from `.env` (or `VERUMTRADE_SEC_USER_AGENT`).
 * **Arctic Shift change from §4c:** its server-side title search timed out on every query on 2026-11-26. The vendor

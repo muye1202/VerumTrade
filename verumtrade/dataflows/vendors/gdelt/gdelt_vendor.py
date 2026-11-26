@@ -124,6 +124,9 @@ def get_global_news_gdelt(curr_date: str = "", look_back_days: int = 7, limit: i
     cutoff = decision_cutoff_utc(curr_date)
     start_date = (cutoff - timedelta(days=int(look_back_days))).astimezone(ET).strftime("%Y-%m-%d")
     articles, cutoff = _fetch_articles(GLOBAL_MARKET_QUERY, start_date, curr_date or None, max(limit * 3, 50))
+    if not articles:
+        # A market-wide window is never genuinely news-free; treat empty as a failed fetch so the router falls back.
+        raise RuntimeError("GDELT returned no market-wide articles for the window")
     return _format(f"## Global Market News via GDELT (known by {fmt_et(cutoff)}):\n", articles, limit)
 
 
