@@ -30,14 +30,22 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
+# A price the report explicitly states as the stock's last/current price. The gap
+# between the label and the number may not contain "%" (so "current price is 7% below
+# the $410 high" is not read as 410), and a bare number must not be a percentage or
+# the start of a date.
+_PRICE_LABEL = r"(?:last close|current price|closing price)"
+_NOT_PERCENT = r"(?!\d|[.,]\d|\s*%|[-/]\d)"
+
+
 def extract_last_close_from_market_report(market_report: str) -> Optional[float]:
     text = str(market_report or "")
     patterns = [
-        rf"\blast close\s*[:|]\s*\$?\s*{_NUMBER_PATTERN}",
-        rf"\blast close\b[^$\n]{{0,48}}\$\s*{_NUMBER_PATTERN}",
-        rf"\bcurrent price\b[^$\n]{{0,48}}\$\s*{_NUMBER_PATTERN}",
-        rf"\bsitting at\s*\${_NUMBER_PATTERN}",
-        rf"\btrading at\s*~?\${_NUMBER_PATTERN}",
+        # "Last close: 412", "| Last close | **122.05** |", "last close of 122.05", "last close $43"
+        rf"\b{_PRICE_LABEL}\b\s*\**\s*(?:[:|=]|\bof\b|\bwas\b|\bat\b|\bis\b)?\s*\**\s*~?\$?\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
+        # "Current price for SNDK is $1,694.98"
+        rf"\b{_PRICE_LABEL}\b[^$\n%]{{0,48}}\$\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
+        rf"\b(?:sitting|trading|closed) at\s*\**\s*~?\$\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
     ]
     for pat in patterns:
         m = re.search(pat, text, flags=re.IGNORECASE)
@@ -49,42 +57,14 @@ def extract_last_close_from_market_report(market_report: str) -> Optional[float]
     return None
 
 
-def _extract_scored_dollar_amount(text: str) -> Optional[float]:
-    candidates = []
-    for m in re.finditer(rf"\$\s*{_NUMBER_PATTERN}", text):
-        try:
-            value = float(m.group(1).replace(",", ""))
-        except Exception:
-            continue
-        start = max(0, m.start() - 64)
-        context = text[start : m.start()].lower()
-        score = 0
-        if "current price" in context:
-            score += 6
-        if "last close" in context:
-            score += 5
-        if "sitting at" in context or "trading at" in context:
-            score += 4
-        if "entry zone" in context:
-            score += 2
-        if "high" in context or "low" in context:
-            score -= 4
-        if "%" in context:
-            score -= 3
-        candidates.append((score, value, m.start()))
-
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: (-x[0], x[2]))
-    return candidates[0][1]
-
-
 def extract_analysis_price_hint(market_report: str) -> Optional[float]:
-    text = str(market_report or "")
-    anchored = extract_last_close_from_market_report(text)
-    if anchored is not None:
-        return anchored
-    return _extract_scored_dollar_amount(text)
+    """Price the report itself states as the current/last price, used for anchor-conflict checks.
+
+    Only an explicitly labelled price counts. Other dollar figures in a report (price
+    targets, stop distances, straddle moves, dividends, VWAPs, insider sale prices) are
+    not the stock's price, and comparing them with the quote raised false conflicts.
+    """
+    return extract_last_close_from_market_report(market_report)
 
 
 def build_market_snapshot(
