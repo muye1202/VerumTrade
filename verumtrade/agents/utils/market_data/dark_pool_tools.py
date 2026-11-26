@@ -39,6 +39,11 @@ def _parse_date(date_str: str) -> datetime:
     return datetime.strptime(date_str, "%Y-%m-%d")
 
 
+def _parse_volume(text: str) -> int:
+    """FINRA volumes can be fractional (e.g. "8868714.183740")."""
+    return round(float(text)) if text.strip() else 0
+
+
 def _get_finra_short_volume(symbol: str, date: datetime) -> Optional[Dict[str, Any]]:
     """
     Fetch daily short volume data from FINRA.
@@ -80,9 +85,9 @@ def _get_finra_short_volume(symbol: str, date: datetime) -> Optional[Dict[str, A
                         return {
                             "date": parts[0],
                             "symbol": parts[1],
-                            "short_volume": int(parts[2]) if parts[2] else 0,
-                            "short_exempt_volume": int(parts[3]) if parts[3] else 0,
-                            "total_volume": int(parts[4]) if parts[4] else 0,
+                            "short_volume": _parse_volume(parts[2]),
+                            "short_exempt_volume": _parse_volume(parts[3]),
+                            "total_volume": _parse_volume(parts[4]),
                         }
         except Exception as e:
             logger.debug(f"Failed to fetch {url}: {e}")

@@ -75,15 +75,29 @@ def _is_recent_sip_subscription_error(exc: Exception) -> bool:
     return "subscription does not permit querying recent sip data" in msg
 
 
+def _feed_name(feed: Any) -> str:
+    return str(getattr(feed, "value", feed) or "iex").upper()
+
+
+def _volume_source(feed: str) -> str:
+    """How agents should read the volume figures this feed produces."""
+    if feed == "IEX":
+        return ("IEX exchange only (Alpaca free feed): usually a few percent of total market volume. "
+                "Compare it only with other IEX figures, never with consolidated daily volume.")
+    return "all US exchanges (consolidated SIP tape)"
+
+
 def _get_stock_bars_with_feed_fallback(client, request_cls, **request_kwargs):
     """
     Fetch stock bars with configured feed; retry with IEX if SIP access is denied.
+
+    Returns ``(response, feed_name)`` so callers can say whose volume they report.
     """
     feed = _resolve_stock_feed()
     request = request_cls(feed=feed, **request_kwargs) if feed else request_cls(**request_kwargs)
 
     try:
-        return client.get_stock_bars(request)
+        return client.get_stock_bars(request), _feed_name(feed)
     except Exception as e:
         if not _is_recent_sip_subscription_error(e):
             raise
@@ -99,7 +113,13 @@ def _get_stock_bars_with_feed_fallback(client, request_cls, **request_kwargs):
 
         logger.warning("SIP bars unavailable for current subscription; retrying with IEX feed.")
         retry_request = request_cls(feed=iex_feed, **request_kwargs)
-        return client.get_stock_bars(retry_request)
+        return client.get_stock_bars(retry_request), "IEX"
+
+
+def _symbol_bars(response: Any, symbol: str) -> List[Any]:
+    """Bars for one symbol. alpaca-py's BarSet has no __contains__, so ``symbol in response`` is always False."""
+    data = getattr(response, "data", response) or {}
+    return list(data.get(symbol) or [])
 
 
 def _compute_session_vwap(bars: List[Dict[str, Any]]) -> float:
@@ -107,7 +127,7 @@ def _compute_session_vwap(bars: List[Dict[str, Any]]) -> float:
     Compute session VWAP from a list of bars.
     
     VWAP = Î£(Price Ã— Volume) / Î£(Volume)
-    where Price = (High + Low + Close) / 3 (typical price)
+    where Price = the bar's own VWAP, or (High + Low + Close) / 3 (typical price) without one
     """
     if not bars:
         return 0.0
@@ -116,7 +136,7 @@ def _compute_session_vwap(bars: List[Dict[str, Any]]) -> float:
     total_volume = 0.0
     
     for bar in bars:
-        typical_price = (bar["high"] + bar["low"] + bar["close"]) / 3
+        typical_price = bar.get("vwap") or (bar["high"] + bar["low"] + bar["close"]) / 3
         volume = bar["volume"]
         total_pv += typical_price * volume
         total_volume += volume
@@ -184,7 +204,7 @@ async def get_intraday_vwap_position(
     try:
         # Get 5-minute bars for the target day
         # Alpaca free tier provides IEX data with VWAP included
-        bars_response = await asyncio.to_thread(
+        bars_response, feed = await asyncio.to_thread(
             _get_stock_bars_with_feed_fallback,
             client=client,
             request_cls=StockBarsRequest,
@@ -194,10 +214,9 @@ async def get_intraday_vwap_position(
             end=target_date.replace(hour=20, minute=0),   # After-hours end
         )
 
-        if symbol not in bars_response or not bars_response[symbol]:
+        bars = _symbol_bars(bars_response, symbol)
+        if not bars:
             return f"No intraday data available for {symbol} on {curr_date}. Market may be closed or data not yet available."
-
-        bars = bars_response[symbol]
 
         # Convert to list of dicts for processing
         bar_list = []
@@ -226,11 +245,8 @@ async def get_intraday_vwap_position(
         current_bar = bar_list[-1]
         current_price = current_bar["close"]
 
-        # Session VWAP - use Alpaca's VWAP if available, otherwise compute
-        if current_bar["vwap"]:
-            session_vwap = current_bar["vwap"]
-        else:
-            session_vwap = _compute_session_vwap(bar_list)
+        # A bar's own VWAP covers only that minute, so the session figure is always aggregated.
+        session_vwap = _compute_session_vwap(bar_list)
 
         # VWAP deviation
         if session_vwap > 0:
@@ -256,9 +272,8 @@ async def get_intraday_vwap_position(
         max_below = 0.0
 
         for bar in bar_list:
-            bar_vwap = bar["vwap"] if bar["vwap"] else session_vwap
-            if bar_vwap > 0:
-                bar_dev = ((bar["close"] - bar_vwap) / bar_vwap) * 100
+            if session_vwap > 0:
+                bar_dev = ((bar["close"] - session_vwap) / session_vwap) * 100
                 if bar_dev > 0:
                     bars_above += 1
                     max_above = max(max_above, bar_dev)
@@ -339,6 +354,7 @@ async def get_intraday_vwap_position(
 - Session range: ${session_low:.2f} - ${session_high:.2f} ({range_pct:.1f}%)
 - Current in range: {range_position:.0f}% (0%=low, 100%=high)
 - Session volume: {session_volume:,} shares
+- Volume source: {_volume_source(feed)}
 
 ### Trading Interpretation
 {interpretation_text}
@@ -392,7 +408,7 @@ async def get_multi_day_vwap_context(
     
     try:
         # Get daily bars with VWAP
-        bars_response = await asyncio.to_thread(
+        bars_response, feed = await asyncio.to_thread(
             _get_stock_bars_with_feed_fallback,
             client=client,
             request_cls=StockBarsRequest,
@@ -402,10 +418,10 @@ async def get_multi_day_vwap_context(
             end=end_date + timedelta(days=1),
         )
         
-        if symbol not in bars_response or not bars_response[symbol]:
+        bars = _symbol_bars(bars_response, symbol)[-lookback_days:]  # Last N trading days
+        if not bars:
             return f"No daily data available for {symbol}."
         
-        bars = list(bars_response[symbol])[-lookback_days:]  # Last N trading days
         
         if len(bars) < 2:
             return f"Insufficient data for {symbol}. Need at least 2 trading days."
@@ -493,6 +509,7 @@ async def get_multi_day_vwap_context(
 - **Trend confirmation**: {'✅ Bullish bias confirmed' if pct_days_above >= 60 else '✅ Bearish bias confirmed' if pct_days_above <= 40 else '⚠️ No clear trend'}
 - **Multi-day VWAP as support/resistance**: ${multi_day_vwap:.2f}
 - **Volume trend**: Avg {avg_volume:,.0f} shares/day
+- Volume source: {_volume_source(feed)}
 """
 
     except Exception as e:
