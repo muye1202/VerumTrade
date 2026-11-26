@@ -12,10 +12,11 @@ import requests
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 
-SEC_HEADERS = {
-    "User-Agent": "verumtrade/1.0 (admin@verumtrade.com)",
-    "Accept": "application/json",
-}
+from verumtrade.research.sec_client import sec_user_agent
+
+
+def _sec_headers() -> Dict[str, str]:
+    return {"User-Agent": sec_user_agent(), "Accept": "application/json"}
 
 # --- Filing types that generate tradeable catalysts ---
 CATALYST_FORM_TYPES = {
@@ -90,7 +91,7 @@ def fetch_recent_filings(
             f"&enddt={end_dt.strftime('%Y-%m-%d')}"
         )
         try:
-            resp = requests.get(url, headers=SEC_HEADERS, timeout=10)
+            resp = requests.get(url, headers=_sec_headers(), timeout=10)
             resp.raise_for_status()
             data = resp.json()
             for hit in data.get("hits", {}).get("hits", [])[:limit]:
@@ -161,7 +162,7 @@ def fetch_company_filings(
     url = f"https://data.sec.gov/submissions/CIK{cik_padded}.json"
     
     try:
-        resp = requests.get(url, headers=SEC_HEADERS, timeout=10)
+        resp = requests.get(url, headers=_sec_headers(), timeout=10)
         resp.raise_for_status()
         data = resp.json()
 
@@ -201,3 +202,62 @@ def _resolve_ticker_from_cik(cik: str) -> str:
         return get_sec_client().ticker_for_cik(str(cik))
     except Exception:
         return ""
+
+
+_ITEM_LABELS = {
+    "2.02": "Results of operations (earnings)",
+    "1.01": "Material agreement",
+    "1.02": "Agreement terminated",
+    "2.01": "Acquisition/disposition completed",
+    "2.03": "New financial obligation",
+    "2.05": "Exit/restructuring costs",
+    "2.06": "Material impairment",
+    "3.01": "Delisting notice",
+    "5.02": "Officer/director change",
+    "5.07": "Shareholder vote results",
+    "7.01": "Reg FD disclosure",
+    "8.01": "Other material event",
+}
+
+
+def get_company_news_sec(ticker: str, start_date: str, end_date: str, limit: int = 20) -> str:
+    """Company-issued news: the issuer's 8-K filings, timed by SEC acceptance.
+
+    Point-in-time: a filing is visible only if SEC accepted it on or before the
+    end date's decision cutoff (default 18:30 ET), to the second.
+    """
+    from verumtrade.dataflows.vendors.shared.point_in_time import (
+        decision_cutoff_utc,
+        fmt_et,
+        start_of_day_utc,
+        to_utc,
+        visible,
+    )
+    from verumtrade.research.sec_client import get_sec_client
+
+    cutoff = decision_cutoff_utc(end_date)
+    start = start_of_day_utc(start_date, end=cutoff)
+    filings = get_sec_client().list_filings(
+        ticker, as_of=str(end_date or "")[:10] or None, form_types=["8-K", "8-K/A"], limit=max(int(limit) * 2, 20)
+    )
+    rows = []
+    for filing in filings:
+        accepted = to_utc(filing.get("accepted_at"))
+        if not visible(accepted, cutoff) or accepted < start:
+            continue
+        items = [code.strip() for code in str(filing.get("items") or "").split(",") if code.strip()]
+        labels = [f"{code} {_ITEM_LABELS[code]}" for code in items if code in _ITEM_LABELS]
+        rows.append((accepted, filing, labels or items))
+    if not rows:
+        return ""
+    lines = [
+        f"## {ticker} company-issued news: SEC 8-K filings ({start_date} to {end_date}, known by {fmt_et(cutoff)}):\n",
+        "_Source: SEC EDGAR. Times are SEC acceptance times._\n",
+    ]
+    for accepted, filing, labels in rows[: max(1, int(limit))]:
+        lines.append(f"### {filing.get('form_type')}: {'; '.join(labels) or filing.get('description') or 'filing'}")
+        lines.append(f"*SEC EDGAR | accepted {fmt_et(accepted)}*")
+        if filing.get("primary_document_url"):
+            lines.append(str(filing["primary_document_url"]))
+        lines.append("")
+    return "\n".join(lines)

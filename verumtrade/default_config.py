@@ -166,8 +166,24 @@ DEFAULT_CONFIG = {
         "core_stock_apis": "alpaca",         # Options: alpaca, yfinance, alpha_vantage, twelve_data, local
         "technical_indicators": "alpaca",    # Options: alpaca, yfinance, alpha_vantage, twelve_data, local
         "fundamental_data": "alpha_vantage", # Options: openai, alpha_vantage, local
-        "news_data": "alpha_vantage",        # Options: openai, alpha_vantage, google, local
+        "news_data": "alpha_vantage",        # Options: alpha_vantage, finnhub, gdelt, sec_edgar, openai, local
+        # Comma-separated = collect from each. Both are free, keyless, point-in-time.
+        "social_data": "arctic_shift,bluesky",  # Options: arctic_shift (Reddit), bluesky
     },
+
+    # Point-in-time cutoff for historical news/social vendors (gdelt, sec_edgar news,
+    # arctic_shift, bluesky): items are shown only if known by this ET time on the
+    # requested end/current date. Matches the backtest decision time.
+    "point_in_time_cutoff_et": os.getenv("VERUMTRADE_POINT_IN_TIME_CUTOFF_ET", "18:30"),
+    # Subreddits scanned by the arctic_shift social vendor, and the page budget per
+    # subreddit (pages hold 100-1000 posts, newest first; busy subs may be partial).
+    "social_subreddits": ["wallstreetbets", "stocks", "investing", "StockMarket"],
+    "social_max_pages_per_subreddit": 6,
+    # Optional ticker -> search phrase overrides for keyword-based vendors.
+    # News (gdelt) defaults to the SEC company name without legal suffixes
+    # ("Micron Technology"); social defaults to the short form ("Micron").
+    "news_query_aliases": {},
+    "social_query_aliases": {},
 
     # Tool-level configuration (takes precedence over category-level)
     "tool_vendors": {

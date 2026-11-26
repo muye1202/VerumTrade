@@ -10,7 +10,8 @@ string), everything here is keyed by the issuer's CIK:
 - ``company_facts``: standardized XBRL facts with units, periods, and filing dates.
 
 No API key is needed; SEC asks for a descriptive User-Agent with a contact address
-(set ``VERUMTRADE_SEC_USER_AGENT``) and at most 10 requests per second.
+(set ``SEC_USER_AGENT`` or ``VERUMTRADE_SEC_USER_AGENT`` in ``.env``) and at most
+10 requests per second.
 """
 
 from __future__ import annotations
@@ -32,6 +33,15 @@ SUBMISSIONS_PAGE_URL = "https://data.sec.gov/submissions/{name}"
 COMPANY_FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{accession_nodash}/{filename}"
 TICKER_MAP_MAX_AGE_SECONDS = 24 * 3600
+
+
+def sec_user_agent() -> str:
+    """User-Agent declared to SEC: ``VERUMTRADE_SEC_USER_AGENT``, then ``SEC_USER_AGENT``, then a default."""
+    for name in ("VERUMTRADE_SEC_USER_AGENT", "SEC_USER_AGENT"):
+        value = (os.getenv(name) or "").strip()
+        if value:
+            return value
+    return DEFAULT_USER_AGENT
 
 
 class FilingRecord(TypedDict, total=False):
@@ -144,7 +154,7 @@ class SecClient:
 
             session = requests.Session()
         self.session = session
-        self.user_agent = user_agent or os.getenv("VERUMTRADE_SEC_USER_AGENT") or DEFAULT_USER_AGENT
+        self.user_agent = user_agent or sec_user_agent()
         self.cache_dir = cache_dir
         self.min_interval_seconds = min_interval_seconds
         self._submissions: dict[str, dict[str, Any]] = {}

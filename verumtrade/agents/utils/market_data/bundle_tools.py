@@ -19,6 +19,7 @@ from verumtrade.agents.utils.agent_runtime.agent_utils import (
     get_insider_transactions,
     get_news,
     get_recent_sec_filings,
+    get_social_posts,
 )
 from verumtrade.agents.utils.market_data.dark_pool_tools import (
     get_dark_pool_short_volume,
@@ -1356,6 +1357,12 @@ async def get_sentiment_data_bundle(
         ),
         "company_news_raw": asyncio.create_task(
             _run_tool(get_news, {"ticker": ticker, "start_date": start_date, "end_date": curr_date})
+        ),
+        "social_posts": asyncio.create_task(
+            _run_tool(
+                get_social_posts,
+                {"ticker": ticker, "curr_date": curr_date, "look_back_days": min(int(look_back_days), 7)},
+            )
         ),
     }
     results = {key: await task for key, task in tasks.items()}

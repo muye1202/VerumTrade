@@ -161,12 +161,31 @@ async def get_insider_transactions(
 @tool
 async def get_news_sentiment(
     ticker: Annotated[str, "Ticker symbol"],
+    curr_date: Annotated[str, "Current date in yyyy-mm-dd format (optional; used by point-in-time vendors)"] = "",
 ) -> str:
     """
-    Get pre-computed Finnhub sentiment data for a ticker.
-    Returns structured numerical sentiment containing bullish/bearish percentage and buzz score.
+    Get pre-computed news sentiment for a ticker.
+    Finnhub returns bullish/bearish percentages and buzz; GDELT returns average article
+    tone and its last-24h change as of curr_date.
     """
-    return await asyncio.to_thread(route_to_vendor, "get_news_sentiment", ticker)
+    return await asyncio.to_thread(route_to_vendor, "get_news_sentiment", ticker, curr_date=curr_date)
+
+
+@tool
+async def get_social_posts(
+    ticker: Annotated[str, "Ticker symbol"],
+    curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
+    look_back_days: Annotated[int, "Number of calendar days to look back"] = 7,
+) -> str:
+    """
+    Retrieve social-media posts that mention the company (Reddit via the Arctic Shift
+    archive, and Bluesky), limited to posts that were public by the decision cutoff on
+    curr_date. Includes post counts per source so attention can be gauged.
+    Uses the configured social_data vendors.
+    """
+    return await asyncio.to_thread(
+        route_to_vendor, "get_social_posts", ticker, curr_date, look_back_days=int(look_back_days)
+    )
 
 @tool
 async def get_recent_sec_filings(

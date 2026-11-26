@@ -12,7 +12,10 @@ from .vendors.local.local import get_YFin_data, get_finnhub_news, get_finnhub_co
 from .vendors.yfinance.y_finance import get_YFin_data_online, get_stock_stats_indicators_window, get_balance_sheet as get_yfinance_balance_sheet, get_cashflow as get_yfinance_cashflow, get_income_statement as get_yfinance_income_statement, get_insider_transactions as get_yfinance_insider_transactions
 from .vendors.alpaca.alpaca import get_stock_data_alpaca, AlpacaConnectionError
 from .vendors.finnhub.finnhub_vendor import get_company_news_finnhub, get_global_news_finnhub, get_news_sentiment_finnhub, get_earnings_calendar_finnhub
-from .vendors.sec_edgar.sec_edgar_vendor import fetch_recent_filings, fetch_company_filings
+from .vendors.sec_edgar.sec_edgar_vendor import fetch_recent_filings, fetch_company_filings, get_company_news_sec
+from .vendors.gdelt.gdelt_vendor import get_news_gdelt, get_global_news_gdelt, get_news_sentiment_gdelt
+from .vendors.arctic_shift.arctic_shift_vendor import get_social_posts_reddit
+from .vendors.bluesky.bluesky_vendor import get_social_posts_bluesky
 from verumtrade.research.envelope import MODEL_SYNTHESIS_VENDORS, label_model_synthesis
 from .vendors.openai.openai import get_stock_news_openai, get_global_news_openai
 from .vendors.alpha_vantage.alpha_vantage import (
@@ -72,7 +75,13 @@ TOOLS_CATEGORIES = {
             "get_news_sentiment",
             "get_recent_sec_filings",
         ]
-    }
+    },
+    "social_data": {
+        "description": "Social posts (Reddit via Arctic Shift, Bluesky), point-in-time",
+        "tools": [
+            "get_social_posts",
+        ]
+    },
 }
 
 VENDOR_LIST = [
@@ -82,7 +91,10 @@ VENDOR_LIST = [
     "twelve_data",
     "openai",
     "finnhub",
-    "sec_edgar"
+    "sec_edgar",
+    "gdelt",
+    "arctic_shift",
+    "bluesky",
 ]
 
 
@@ -273,11 +285,14 @@ VENDOR_METHODS = {
     "get_news": {
         "alpha_vantage": get_alpha_vantage_news,
         "finnhub": get_company_news_finnhub,
+        "gdelt": get_news_gdelt,
+        "sec_edgar": get_company_news_sec,
         "openai": get_stock_news_openai,
         "local": [get_finnhub_news, get_reddit_company_news],
     },
     "get_global_news": {
         "finnhub": get_global_news_finnhub,
+        "gdelt": get_global_news_gdelt,
         "openai": get_global_news_openai,
         "local": get_reddit_global_news,
     },
@@ -292,9 +307,14 @@ VENDOR_METHODS = {
     },
     "get_news_sentiment": {
         "finnhub": get_news_sentiment_finnhub,
+        "gdelt": get_news_sentiment_gdelt,
     },
     "get_recent_sec_filings": {
         "sec_edgar": fetch_recent_filings,
+    },
+    "get_social_posts": {
+        "arctic_shift": get_social_posts_reddit,
+        "bluesky": get_social_posts_bluesky,
     },
 }
 

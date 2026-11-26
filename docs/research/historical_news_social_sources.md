@@ -199,7 +199,38 @@ Agents would get a `news_known_as_of(ticker, decision_ts)` bundle sorted by `kno
 
 ---
 
-## 6. Suggested next steps (not done here)
+## 6. Implementation status (2026-11-26)
+
+These sources are now live dataflow vendors. They are routed by `verumtrade/dataflows/interface.py` and apply the
+point-in-time rule above, with the cutoff set by `point_in_time_cutoff_et`, default `18:30`:
+
+| Vendor key | Methods | Module | Known-at field |
+|---|---|---|---|
+| `gdelt` | `get_news`, `get_global_news`, `get_news_sentiment` (tone) | `vendors/gdelt/gdelt_vendor.py` | `seendate`. A tone bucket counts once it has closed |
+| `sec_edgar` | `get_news` (8-K as company-issued news). Existing `get_recent_sec_filings` | `vendors/sec_edgar/sec_edgar_vendor.py` | `acceptanceDateTime` |
+| `arctic_shift` | `get_social_posts` (new `social_data` category) | `vendors/arctic_shift/arctic_shift_vendor.py` | `created_utc`. Score is shown only if `retrieved_on` ≤ cutoff |
+| `bluesky` | `get_social_posts` | `vendors/bluesky/bluesky_vendor.py` | max(`createdAt`, `indexedAt`). Likes are dropped |
+
+* `data_vendors.social_data` defaults to `"arctic_shift,bluesky"` (it collects from both). `news_data` still defaults
+  to `alpha_vantage`. GDELT and SEC now come before the OpenAI synthesis fallback, and either can be selected directly,
+  e.g. `"gdelt,sec_edgar"`.
+* The sentiment bundle now includes a `social_posts` section. The social analyst gets `get_social_posts`.
+* SEC requests use `SEC_USER_AGENT` from `.env` (or `VERUMTRADE_SEC_USER_AGENT`).
+* **Arctic Shift change from §4c:** its server-side title search timed out on every query on 2026-11-26. The vendor
+  instead lists each subreddit's posts newest-first and matches titles locally (short name, `$TICKER`, or the
+  upper-case ticker). Busy subreddits can exhaust the page budget (`social_max_pages_per_subreddit`, default 6), so
+  the output reports the share of posts that mention the ticker and how far back each subreddit was scanned.
+* GDELT throttles by IP. Repeated probing kept this machine throttled for long stretches. The client spaces calls
+  6 s apart and retries once after 12 s.
+* Live smoke test (MU, 2026-03-25):
+  * GDELT company news ✅: headlines seen 17:30–18:15 ET, all before the cutoff. Some body-text matches are noisy.
+  * GDELT tone ✅: 167 hourly buckets, 94 of them with coverage.
+  * SEC 8-K ✅: the earnings 8-K was accepted 2026-03-18 16:02 ET.
+  * Arctic Shift ✅: 9 posts, partial coverage of r/wallstreetbets.
+  * GDELT **global** news ⚠️: returned empty once, and the follow-up check was throttled, so this is unverified.
+  * Bluesky ⚠️: intermittent HTTP 403 ("forbidden by administrative rules") on keyless search. Single calls succeed.
+
+## 7. Suggested next steps (not done here)
 
 1. Build a GDELT DOC + SEC 8-K fetcher into the backtest's one-time download, using the PIT columns above.
 2. Run an Arctic Shift API pull for the 32 (ticker, date) pairs and judge whether volume is enough before considering dumps.

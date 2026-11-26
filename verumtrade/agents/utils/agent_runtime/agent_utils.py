@@ -24,6 +24,7 @@ from verumtrade.agents.utils.market_data.news_data_tools import (
     get_company_news_window,
     get_news_sentiment,
     get_recent_sec_filings,
+    get_social_posts,
 )
 
 def create_msg_delete():
