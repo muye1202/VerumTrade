@@ -1,4 +1,4 @@
-"""``python -m verumtrade.backtest {plan,fetch,verify,sweep,estimate,run,score,plans,mechanics,minutes}``"""
+"""``python -m verumtrade.backtest {plan,fetch,verify,sweep,estimate,run,score,plans,mechanics,minutes,agent-pnl}``"""
 
 from __future__ import annotations
 
@@ -251,6 +251,51 @@ def cmd_mechanics(args) -> int:
     return 0
 
 
+def cmd_agent_pnl(args) -> int:
+    """Paper P&L of the agents' own plans (no orders, no executor, no model calls)."""
+    from verumtrade.backtest import agent_plans as ap
+    from verumtrade.backtest import minutes as mn
+
+    mechanics = _csv(args.mechanics, ["legacy", "compiled"])
+    if args.no_volume_gate:
+        mechanics += [f"{m}_novol" for m in mechanics if not m.endswith("_novol") and f"{m}_novol" not in mechanics]
+    for m in mechanics:
+        ap.mechanics_rules(m)  # validates the name
+    store = FrozenStore(read_only=True)
+    current_hash, sources, notes = store.content_hash(), [], []
+    for item in args.runs:
+        label, path, results = ap.results_from(item)
+        meta = path / "runset.json"
+        pinned = json.loads(meta.read_text(encoding="utf-8"))["identity"]["store_hash"] if meta.is_file() else None
+        if pinned and pinned != current_hash:
+            notes.append(f"Run set `{label}` was made with an older store; its plans are replayed on the current store's daily bars.")
+        ok = [r for r in results if r.get("status") == "ok"]
+        notes.append(f"`{label}`: {len(ok)} of {len(results)} runs finished ok (failed runs have no decision to replay).")
+        sources.append((label, results))
+    minute_store = None
+    if args.minutes:
+        root = mn.default_minute_root()
+        if root.is_dir():
+            minute_store = FrozenStore(root, read_only=True)
+        else:
+            notes.append(f"No minute store at {root}: ambiguous sessions stay on the daily rule.")
+    rows = ap.replay_runs(store, sources, mechanics, notional=args.notional, cost_bps=args.cost_bps, max_hold=args.max_hold,
+                          minute_store=minute_store, optimistic=args.optimistic)
+    if args.max_hold:
+        notes.append(f"Time exit fixed at {args.max_hold} sessions.")
+    else:
+        notes.append("Time exit at the upper end of each run's holding period (sessions).")
+    if args.optimistic:
+        notes.append("Optimistic same-day ordering (target first): the upper bound, not the primary result.")
+    title = ", ".join(label for label, _ in sources)
+    paths = ap.write_outputs(rows, mechanics, args.out, notional=args.notional, cost_bps=args.cost_bps, title=title, notes=notes,
+                             stem=args.stem)
+    print(paths["report"].read_text(encoding="utf-8"))
+    for kind, path in paths.items():
+        print(f"written {kind}: {path}")
+    return 0
+
+
 def cmd_minutes(args) -> int:
     from verumtrade.backtest import minutes as mn
 
@@ -347,6 +392,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--marks-only", action="store_true", help="write only the sessions needing minutes (no results)")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_mechanics)
+    p = sub.add_parser("agent-pnl", help="paper P&L of the agents' own plans on frozen later bars (no orders, no model calls)")
+    p.add_argument("--runs", action="append", required=True, help="run-set name or directory of result.json files (repeatable)")
+    p.add_argument("--mechanics", help="comma list of legacy, compiled, legacy_novol, compiled_novol (default: legacy,compiled)")
+    p.add_argument("--no-volume-gate", action="store_true", help="also run each mechanics with the volume gate dropped")
+    p.add_argument("--notional", type=float, default=100_000.0, help="dollars per decision; P&L = notional x plan size x net return")
+    p.add_argument("--cost-bps", type=float, default=5.0, help="cost per side in basis points")
+    p.add_argument("--max-hold", type=int, help="fixed time exit in sessions (default: each run's holding period)")
+    p.add_argument("--minutes", action="store_true", help="settle ambiguous sessions with the minute store when it has them")
+    p.add_argument("--optimistic", action="store_true", help="optimistic same-day ordering (the upper bound)")
+    p.add_argument("--stem", default="agent_pnl", help="output file stem")
+    p.add_argument("--out", required=True, help="output directory (CSV + Markdown)")
+    p.set_defaults(fn=cmd_agent_pnl)
     p = sub.add_parser("minutes", help="fetch Alpaca one-minute bars for marked months into the separate minute store")
     p.add_argument("--marks", action="append", required=True, help="*_marks.json from a mechanics run (repeatable)")
     p.add_argument("--per-minute", type=float, default=80, help="months requested per minute (about 2 HTTP pages each)")

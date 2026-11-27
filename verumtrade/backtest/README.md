@@ -112,3 +112,28 @@ a daily bar cannot settle, and they live in their own store, `eval_data/backtest
 main store's content hash, so adding records there would block resuming or re-scoring them. A session is used only
 if its minutes match the daily high, low and close within 0.5%; otherwise the daily rule applies and the session is
 counted as unresolved. Fetching needs `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` (market data only).
+
+## Agent-plan paper P&L
+
+`agent-pnl` replays the agents' own plans from finished runs against the frozen later daily bars and measures the
+paper profit or loss of every triggered trade (`agent_plans.py`). v1 decisions contribute their single BUY order;
+v2 decisions contribute every BUY branch of `execution_plan` (and a BUY `default_action`). Each plan runs under
+`legacy` (exactly as written: stop, full target, time exit) and `compiled` (`graph.plan_mechanics` defaults:
+marketable limit at the trigger close + 0.25 ATR, 1-ATR chase cap, one attempt, stop + time exit; ATR from the bars
+up to the decision date). `--no-volume-gate` adds `*_novol` versions as a sensitivity check. Triggers, fills and exits
+reuse `plans.branch_outcome`, `exits.simulate_managed` and `scoring._fill` with its pessimistic same-day rules;
+`--minutes` settles ambiguous sessions from the minute store when it has them. Event gates count as confirmed.
+
+```
+python -m verumtrade.backtest agent-pnl --runs pilot2 --runs pilot3 --mechanics legacy,compiled --no-volume-gate \
+    --notional 100000 --cost-bps 5 --minutes --out DIR
+```
+
+It writes `agent_pnl_trades.csv` (one row per plan and mechanics: trigger, fill or the reason it did not fill, exit
+and its reason, gross/net return, sessions held, MAE/MFE, dollar P&L = notional × plan size × net return),
+`agent_pnl_summary.csv` and `agent_pnl.md` (triggers, fill rate, win rate, mean/median per trade, return per trigger
+with unfilled triggers as 0, total P&L; by mechanics and by run set). A plan whose window or holding period runs past
+the last stored bar is kept as `open` (a position marked to the last close). `--runs` takes a run-set name or any
+directory of `result.json` files; a run set made with an older store is replayed on today's daily bars, with a note.
+Paper testing only: nothing is sent to a broker and no model is called. The pilots give a few dozen plans at most,
+so the numbers describe those plans, not the pipeline.
