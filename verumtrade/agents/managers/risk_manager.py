@@ -23,6 +23,7 @@ from verumtrade.agents.utils.market_data.pullback_vulnerability import (
     compute_positioning_gate,
 )
 from verumtrade.graph.evidence_ledger_schema import build_evidence_ledger
+from verumtrade.graph.plan_mechanics import prompt_rule as plan_mechanics_prompt_rule
 from verumtrade.graph.plan_patch_schema import (
     apply_valid_plan_patches,
     extract_plan_patches_from_text,
@@ -316,7 +317,7 @@ MODE SELECTION (decision_version <-> execution_intent) — READ CAREFULLY, THIS 
 - Treat Trader intent as primary mode selector; only override when hard constraints require it.
 - If you override Trader mode, include `override_reason` in canonical JSON and explain override in narrative.
 - Anchor all prices to market_snapshot.reference_price. `limit_price` (when used) must be within the current bid/ask range — it is the actual execution price of the order being placed right now, not a hypothetical future trigger. `stop_loss` and `take_profit` must be realistic risk levels relative to reference_price.
-
+{plan_mechanics_prompt_rule(config)}
 Use `decision_version: "v1"` for immediate single-action decisions:
 {{
   "action": "BUY | SELL | HOLD",

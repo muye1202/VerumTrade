@@ -178,6 +178,17 @@ DEFAULT_CONFIG = {
         # Example: "get_news": "openai",               # Override category default
     },
 
+    # Entry/exit mechanics for v2 plan branches (verumtrade/graph/plan_mechanics.py).
+    # legacy: orders exactly as the model wrote them. compiled: a confirmed breakout becomes a
+    # marketable limit with a max-chase cap; exits get a time exit and an optional close-based trail.
+    # Defaults are the 2026-11-27 dev choice (re-arm did not earn its place: one attempt; E1 exits: no target order).
+    # Env VERUMTRADE_PLAN_MECHANICS overrides the mode.
+    "execution": {
+        "plan_mechanics": "legacy",
+        "entry": {"buffer_atr": 0.25, "max_chase_atr": 1.0, "max_attempts": 1},
+        "exit": {"take_profit_fraction": 0.0, "trail_atr_mult": None, "max_hold_sessions": None},
+    },
+
     # Discovery pipeline controls
     "discovery": {
         # off: deterministic-only policy; cached_only: read cache but never invoke LLM;

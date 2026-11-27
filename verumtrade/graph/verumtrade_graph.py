@@ -40,6 +40,7 @@ from verumtrade.research.revision import get_thesis_store, persist_thesis_run, t
 
 logger = logging.getLogger(__name__)
 from verumtrade.graph.reasoning_trace import build_agent_reasoning_trace
+from verumtrade.graph.plan_mechanics import apply_to_final_state as apply_plan_mechanics
 from verumtrade.dataflows.config import set_config
 from verumtrade.graph.provider_settings import azure_foundry_reasoning_mode, resolve_llm_endpoint
 
@@ -985,6 +986,8 @@ class VerumtradeGraph:
             if isinstance(structured, dict)
             else ""
         )
+        # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
+        structured = apply_plan_mechanics(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = err or ""
         trader_plan = final_state.get("trader_plan_v1")
@@ -1094,6 +1097,8 @@ class VerumtradeGraph:
                     f"{validation_error}; {hard_fault}" if validation_error else hard_fault
                 )
 
+        # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
+        structured = apply_plan_mechanics(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = validation_error or ""
         trader_plan = final_state.get("trader_plan_v1")

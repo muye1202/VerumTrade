@@ -134,6 +134,10 @@ def load_price_context(
         }
     context = holding_return_distribution([c for _, c in keep], horizon_days, dates=[d for d, _ in keep])
     context["source"] = "get_stock_data"
+    # ATR(14) from the same series; the plan-mechanics compiler sizes entry buffers and trails with it.
+    from verumtrade.graph.plan_mechanics import atr_from_csv
+
+    context["atr_14"] = atr_from_csv(str(raw), end=end.isoformat())
     if keep:
         # Point-in-time anchor: the last close on or before as_of, from the same verified series.
         context["last_close"] = keep[-1][1]

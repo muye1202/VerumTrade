@@ -1,8 +1,9 @@
-"""``python -m verumtrade.backtest {plan,fetch,verify,sweep,estimate,run,score}``"""
+"""``python -m verumtrade.backtest {plan,fetch,verify,sweep,estimate,run,score,plans,mechanics,minutes}``"""
 
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -163,6 +164,119 @@ def cmd_score(args) -> int:
     return 0
 
 
+def cmd_plans(args) -> int:
+    from dataclasses import replace
+
+    from verumtrade.backtest import plans as pl
+
+    variants = {k: replace(v, max_hold=args.max_hold) for k, v in pl.VARIANTS.items() if k in _csv(args.variants, list(pl.VARIANTS))}
+    if not variants:
+        raise RunnerError(f"no known variants; choose from {sorted(pl.VARIANTS)}")
+    runs, store, notes = [], None, []
+    for name in args.name:
+        run_set = RunSet(name)
+        store = FrozenStore(run_set.store_root, read_only=True)
+        if store.content_hash() != run_set.meta()["identity"]["store_hash"]:
+            if not args.allow_other_store:
+                raise RunnerError(f"store content differs from the one run set '{name}' used (--allow-other-store replays its plans on today's prices)")
+            notes.append(f"Run set `{name}` was made with an older store; its plans are replayed on the current store's daily bars.")
+        for result in run_set.results():
+            if result.get("status") == "ok":
+                runs += [pl.evaluate_result(store, result, rules, run_set=name) for rules in variants.values()]
+    scan_rows = None
+    if args.scan:
+        store = store or FrozenStore(read_only=True)
+        symbols = _csv(args.scan_symbols, [t.ticker for t in plan.TICKERS])
+        scan_rows = pl.scan(store, symbols, pl.TEMPLATES.values(), variants.values(), start=args.scan_start, step=args.scan_step)
+    out_dir = Path(args.out) if args.out else RunSet(args.name[0]).dir
+    stem = "plans_" + "+".join(args.name) + ("_scan" if args.scan else "")
+    (out_dir / f"{stem}.json").write_text(json.dumps({"runs": runs, "scan": scan_rows}, indent=1, default=str), encoding="utf-8")
+    report = pl.to_markdown(runs, scan_rows, variants, title=", ".join(args.name), notes=notes)
+    (out_dir / f"{stem}.md").write_text(report, encoding="utf-8")
+    print(report)
+    print(f"written: {out_dir / (stem + '.md')}")
+    return 0
+
+
+def _scan_symbols(store: FrozenStore) -> list[str]:
+    """Stocks and ETFs with stored daily history (futures, FX, crypto and index levels excluded)."""
+    symbols = {r["params"]["symbol"] for r in store.records("yfinance", "history")}
+    return sorted(s for s in symbols if not any(c in s for c in "=^") and not s.endswith(("-USD", ".NYB")))
+
+
+def cmd_mechanics(args) -> int:
+    from dataclasses import replace
+
+    from verumtrade.backtest import mechanics_report as mr
+    from verumtrade.backtest import minutes as mn
+    from verumtrade.backtest import plans as pl
+
+    store = FrozenStore(read_only=True)
+    symbols = _csv(args.symbols, _scan_symbols(store))
+    names = _csv(args.variants, [*pl.ENTRY_GRID, *pl.EXIT_GRID])
+    combos = [c.split("+") for c in _csv(args.combo, [])]
+    variants = [replace(pl.DESIGN_VARIANTS[n], max_hold=args.max_hold, optimistic=args.optimistic) for n in names]
+    variants += [replace(pl.combo(e, x), max_hold=args.max_hold, optimistic=args.optimistic) for e, x in combos]
+    start, end = (None, mr.DEV_END) if args.period == "dev" else (mr.HOLDOUT_START, None)
+    only = None
+    if args.only_events:
+        only = {tuple(e) for e in json.loads(Path(args.only_events).read_text(encoding="utf-8"))}
+        symbols = sorted({e[0] for e in only})
+    minute_root = mn.default_minute_root() if args.minutes else None
+    rows = pl.scan(store, symbols, pl.TEMPLATES.values(), variants, workers=args.workers, minute_root=minute_root,
+                   start=start, end=end, step=args.scan_step, force_minutes=args.force_minutes, only=only)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = args.stem or f"mechanics_{args.period}_{'minutes' if args.minutes else 'daily'}{'_optimistic' if args.optimistic else ''}"
+    marks = sorted({(r["symbol"], d) for r in rows if r.get("minute_days") for d in str(r["minute_days"]).split(";") if d})
+    months = mn.months_needed(marks)
+    (out_dir / f"{stem}_marks.json").write_text(json.dumps({"pairs": marks, "months": months}), encoding="utf-8")
+    if args.marks_only:
+        # Only which sessions need minutes: no results are written, so a hold-out can be fetched before it is looked at.
+        print(f"marks only: {len(marks)} sessions, {sum(len(v) for v in months.values())} symbol-months -> {out_dir / (stem + '_marks.json')}")
+        return 0
+    import pandas as pd
+
+    pd.DataFrame(rows).to_csv(out_dir / f"{stem}.csv", index=False)
+    notes = [f"{len(symbols)} symbols, period {args.period} ({start or 'start'} to {end or 'end'}), step {args.scan_step}, "
+             f"max_hold {args.max_hold}, {'optimistic' if args.optimistic else 'pessimistic'} same-bar ordering, "
+             f"{'minute-resolved' if args.minutes else 'daily bars only'}.",
+             f"Sessions a daily bar could not settle: {len(marks)} (symbol, day) pairs in {sum(len(v) for v in months.values())} symbol-months "
+             f"from {mn.FIRST_MONTH} (earlier ones stay on the daily rule)."]
+    text, decision = mr.report(rows, title=stem, templates=list(pl.TEMPLATES), order=[v.name for v in variants], notes=notes)
+    (out_dir / f"{stem}.md").write_text(text, encoding="utf-8")
+    (out_dir / f"{stem}_decision.json").write_text(json.dumps({k: v for k, v in decision.items() if k != "metrics"}, indent=1), encoding="utf-8")
+    print(text)
+    print(f"written: {out_dir / (stem + '.md')}")
+    return 0
+
+
+def cmd_minutes(args) -> int:
+    from verumtrade.backtest import minutes as mn
+
+    env = load_env(args.env)
+    key, secret = env.get("ALPACA_API_KEY"), env.get("ALPACA_SECRET_KEY")
+    if not key or not secret:
+        raise RunnerError("ALPACA_API_KEY / ALPACA_SECRET_KEY not configured")
+    months: dict[str, set[str]] = {}
+    for path in args.marks:
+        for symbol, wanted in json.loads(Path(path).read_text(encoding="utf-8"))["months"].items():
+            months.setdefault(symbol, set()).update(wanted)
+    store = FrozenStore(mn.default_minute_root(), secrets=[key, secret])
+    plan_ = {s: sorted(m) for s, m in sorted(months.items())}
+    total = sum(len(v) for v in plan_.values())
+    missing = sum(1 for s, ms in plan_.items() for m in ms if not store.has(mn.VENDOR, mn.ENDPOINT, mn.params_for(s, m)))
+    print(f"minute store {store.root}: {total} symbol-months wanted, {missing} to fetch")
+    if args.dry_run:
+        return 0
+    fetcher = mn.AlpacaMinuteFetcher(store, key, secret, per_minute=args.per_minute)
+    summary = fetcher.fetch(plan_, workers=args.workers)
+    for err in fetcher.errors[:20]:
+        print("error:", err)
+    print(json.dumps(summary))
+    return 0 if not fetcher.errors else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="verumtrade.backtest")
@@ -206,6 +320,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--arms")
     p.add_argument("--horizon", type=int, default=plan.PRIMARY_HORIZON)
     p.set_defaults(fn=cmd_score)
+    p = sub.add_parser("plans", help="replay every plan branch under execution-rule variants; --scan adds a template scan of history")
+    p.add_argument("--name", action="append", required=True, help="run set (repeatable)")
+    p.add_argument("--variants", help="comma list (default: all)")
+    p.add_argument("--max-hold", type=int, default=10, help="sessions a filled position is held at most")
+    p.add_argument("--scan", action="store_true", help="also scan stored price history with mechanical plans of the same shape")
+    p.add_argument("--scan-symbols", help="comma list (default: the plan's eight tickers)")
+    p.add_argument("--scan-start", help="first as-of date to sample")
+    p.add_argument("--scan-step", type=int, default=5, help="sample every Nth session")
+    p.add_argument("--out", help="output directory (default: the first run set's)")
+    p.add_argument("--allow-other-store", action="store_true", help="include run sets made with an older store (prices only are used)")
+    p.set_defaults(fn=cmd_plans)
+    p = sub.add_parser("mechanics", help="plan-mechanics design grid (entry and exit variants) over the template scan")
+    p.add_argument("--period", choices=["dev", "holdout"], required=True, help="dev: signals to 2023-12-31; holdout: from 2024-01-01")
+    p.add_argument("--symbols", help="comma list (default: every stored stock and ETF)")
+    p.add_argument("--variants", help="comma list of design variants (default: the entry and exit grids)")
+    p.add_argument("--combo", help="extra ENTRY+EXIT combinations, e.g. mkt25+E1 (comma list)")
+    p.add_argument("--max-hold", type=int, default=10)
+    p.add_argument("--scan-step", type=int, default=5)
+    p.add_argument("--optimistic", action="store_true", help="optimistic same-bar ordering (the other bound)")
+    p.add_argument("--minutes", action="store_true", help="resolve marked sessions with the minute store")
+    p.add_argument("--force-minutes", action="store_true", help="resolve every held session on minutes (full-path audit)")
+    p.add_argument("--only-events", help="JSON list of [symbol, date, template] to evaluate (audit sample)")
+    p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    p.add_argument("--stem", help="output file stem")
+    p.add_argument("--marks-only", action="store_true", help="write only the sessions needing minutes (no results)")
+    p.add_argument("--out", required=True)
+    p.set_defaults(fn=cmd_mechanics)
+    p = sub.add_parser("minutes", help="fetch Alpaca one-minute bars for marked months into the separate minute store")
+    p.add_argument("--marks", action="append", required=True, help="*_marks.json from a mechanics run (repeatable)")
+    p.add_argument("--per-minute", type=float, default=80, help="months requested per minute (about 2 HTTP pages each)")
+    p.add_argument("--workers", type=int, default=4, help="fetch threads sharing the rate limit")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_minutes)
     args = parser.parse_args(argv)
     try:
         return args.fn(args)

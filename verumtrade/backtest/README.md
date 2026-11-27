@@ -11,6 +11,7 @@ python -m verumtrade.backtest run --name pilot --pilot --repeats 2            # 
 python -m verumtrade.backtest run --name smoke --pilot --repeats 1 --llm stub # free, offline
 python -m verumtrade.backtest run --name pilot --pilot --repeats 2 --confirm-paid --max-usd 10
 python -m verumtrade.backtest score --name pilot
+python -m verumtrade.backtest plans --name pilot --scan   # trading-plan backtest (free, no model calls)
 ```
 
 Compare another checkout of the pipeline: `--arms current,current@fix --code-dir current@fix=PATH`.
@@ -73,3 +74,41 @@ are scored with unconditional proxies; event forecasts are only counted, because
 resamples whole dates. With four dates the smallest possible sign-flip p-value is 0.125, so no result from
 this plan can be proof; reports say so. Dates labelled `may_leak` precede the model build, whose training
 cutoff is unpublished, and `clean_dates_only` excludes them.
+
+## Trading-plan backtest
+
+`plans` evaluates the plans rather than the BUY/HOLD/SELL label (rules in `plans.py`'s docstring). Every BUY
+branch of every finished run is replayed alone (trigger with the pipeline's evaluator, fill, then stop, target
+or a `--max-hold` time exit) and ends in one stage: no trigger, triggered but not filled, or filled. The same
+plans are then replayed under execution-rule variants (no volume gate, marketable or next-open entry, longer
+window, ATR bracket, no target), which tests candidate plan-compiler fixes without new model calls.
+
+`--scan` generates mechanical plans of the agents' usual shape (close above a level, buy limit at that level,
+ATR stop, fixed reward/risk) on every `--scan-step`-th session of each stored history and puts them through
+the same code. `always_in` (buy every sampled session at the next open, hold the same length) is the no-skill
+yardstick: a variant only shows edge to the extent it beats it. Scan events overlap, share regimes and come
+from tickers picked with hindsight, so treat their standard errors as too small. `--allow-other-store`
+includes run sets made with an older store (only daily prices are used).
+
+## Plan mechanics and minute bars
+
+`mechanics` runs the entry/exit design grid for the compiled plan mechanics (`verumtrade/graph/plan_mechanics.py`)
+over the same template scan, using `exits.simulate_managed`. The grid covers legacy, compiled marketable limit,
+next open, a resting stop-limit and a 15-minute tick trigger, and the exits stop plus target, time exit, close-based
+ATR trail and partial target. `--period dev` covers signals to 2023-12-31 and `--period holdout` signals from 2024.
+`mechanics_report.decide` applies the predefined decision rules mechanically. Paired differences use month-clustered
+standard errors.
+
+```
+python -m verumtrade.backtest mechanics --period dev --out DIR                 # daily bars, pessimistic
+python -m verumtrade.backtest mechanics --period dev --optimistic --out DIR    # the other bound
+python -m verumtrade.backtest minutes --marks DIR/mechanics_dev_daily_marks.json   # Alpaca 1-minute bars
+python -m verumtrade.backtest mechanics --period dev --minutes --out DIR       # marked sessions resolved on minutes
+python -m verumtrade.backtest mechanics --period holdout --marks-only --out DIR  # what to fetch, no results
+```
+
+Minute bars (Alpaca, `feed=sip`, raw, regular session, 2016 onward) are fetched only for months that hold a session
+a daily bar cannot settle, and they live in their own store, `eval_data/backtest/minutes_store`. Run sets pin the
+main store's content hash, so adding records there would block resuming or re-scoring them. A session is used only
+if its minutes match the daily high, low and close within 0.5%; otherwise the daily rule applies and the session is
+counted as unresolved. Fetching needs `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` (market data only).

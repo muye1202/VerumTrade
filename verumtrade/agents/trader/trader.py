@@ -21,6 +21,7 @@ from verumtrade.graph.debate_schema import (
     validate_trader_plan,
 )
 from verumtrade.graph.evidence_ledger_schema import build_evidence_ledger
+from verumtrade.graph.plan_mechanics import prompt_rule as plan_mechanics_prompt_rule
 from verumtrade.graph.reasoning_trace import build_agent_reasoning_trace
 from verumtrade.research.thesis import scenario_mode
 
@@ -209,7 +210,7 @@ Hard rules:
 - If market_snapshot.source is "verified_close" (last close on reference_price_date) or "finnhub_quote" (no bid/ask), the reference is not executable: use LIMIT orders only, never MARKET.
 - Stop loss represents thesis invalidation, not an arbitrary percentage distance.
 - Take profit must be tied to scenario target, resistance, or reward/risk logic.
-- If SCENARIO ANALYSIS status is incomplete, do not supply price levels it withheld: keep ACTION HOLD and state what is missing.
+{plan_mechanics_prompt_rule(get_config())}- If SCENARIO ANALYSIS status is incomplete, do not supply price levels it withheld: keep ACTION HOLD and state what is missing.
 - Position size must be reduced when evidence quality is weak, event risk is high, or reward/risk is poor.
 
 Use EXECUTION PLAN COMPILER JSON as the final proposal scaffold. Do not override compiler checks unless the reason is explicit in TRADER_REASONING_SUMMARY.

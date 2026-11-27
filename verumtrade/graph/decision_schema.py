@@ -5,6 +5,8 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+from verumtrade.graph.plan_mechanics import normalize_mechanics
+
 DECISION_VERSION_V1 = "v1"
 DECISION_VERSION_V2 = "v2"
 DECISION_VERSION_DEFAULT = DECISION_VERSION_V1
@@ -169,6 +171,8 @@ def _normalize_action_template(
     if rationale is not None:
         rationale = str(rationale).strip()
     norm["rationale"] = rationale or None
+    # Optional compiled entry/exit mechanics (verumtrade.graph.plan_mechanics); absent means legacy.
+    norm.update(normalize_mechanics(template))
 
     if norm["action"] == "BUY":
         if norm["quantity"] is None and norm["position_size_pct"] is None:
