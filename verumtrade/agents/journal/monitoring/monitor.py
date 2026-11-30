@@ -33,6 +33,7 @@ from verumtrade.agents.journal.core.models import (
     JournalActionExecution,
 )
 from verumtrade.agents.journal.core.store import JournalStore
+from verumtrade.graph.plan_mechanics import compile_entry_order
 from verumtrade.agents.journal.execution.execution_advisor import (
     ActionContext,
     JournalExecutionAdvisor,
@@ -813,6 +814,13 @@ class PositionMonitor:
             return None
         template = matched.get("action_template") or {}
         action = str(template.get("action", "HOLD")).strip().upper()
+        if action == "BUY" and isinstance(template.get("entry"), dict):
+            # Compiled plan mechanics: derive the concrete order from the price that fired the trigger.
+            compiled, entry_reason = compile_entry_order(template, _safe_float(snapshot.current_price) or 0.0)
+            if compiled is None:
+                logger.info("%s: plan branch %s not entered (%s)", thesis.ticker, matched.get("branch_id"), entry_reason)
+                return None
+            template = compiled
         if action == "BUY":
             decision_type = ActionDecisionType.ENTER_POSITION.value
             qty_pct = _safe_float(template.get("position_size_pct"))

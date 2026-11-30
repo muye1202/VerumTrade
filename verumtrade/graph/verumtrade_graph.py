@@ -28,6 +28,7 @@ from verumtrade.execution.decision_guard import (
     apply_verified_close_fallback,
     build_market_snapshot,
     evaluate_data_quality_fault,
+    reference_quote_from_state,
     verified_close_from_state,
 )
 from verumtrade.agents.trader.decision_brief import build_trader_plan_v1
@@ -39,6 +40,7 @@ from verumtrade.research.revision import get_thesis_store, persist_thesis_run, t
 
 logger = logging.getLogger(__name__)
 from verumtrade.graph.reasoning_trace import build_agent_reasoning_trace
+from verumtrade.graph.plan_mechanics import apply_to_final_state as apply_plan_mechanics
 from verumtrade.dataflows.config import set_config
 from verumtrade.graph.provider_settings import azure_foundry_reasoning_mode, resolve_llm_endpoint
 
@@ -946,7 +948,7 @@ class VerumtradeGraph:
         market_snapshot = final_state.get("market_snapshot") or build_market_snapshot(
             symbol=expected_ticker or final_state.get("company_of_interest", ""),
             market_report=final_state.get("market_report", ""),
-            quote=None,
+            quote=reference_quote_from_state(final_state),
             structured_decision=None,
             snapshot_source=self.config.get("decision_snapshot_source", "executor_quote_first"),
         )
@@ -984,6 +986,8 @@ class VerumtradeGraph:
             if isinstance(structured, dict)
             else ""
         )
+        # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
+        structured = apply_plan_mechanics(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = err or ""
         trader_plan = final_state.get("trader_plan_v1")
@@ -1043,6 +1047,8 @@ class VerumtradeGraph:
                 quote = executor._get_latest_quote(expected_ticker)  # noqa: SLF001
             except Exception:
                 quote = None
+        # No broker quote: keep the quote this run's plan was built on.
+        quote = quote or reference_quote_from_state(final_state)
 
         market_snapshot = build_market_snapshot(
             symbol=expected_ticker,
@@ -1091,6 +1097,8 @@ class VerumtradeGraph:
                     f"{validation_error}; {hard_fault}" if validation_error else hard_fault
                 )
 
+        # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
+        structured = apply_plan_mechanics(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = validation_error or ""
         trader_plan = final_state.get("trader_plan_v1")
@@ -1462,6 +1470,10 @@ class VerumtradeGraph:
             build_sector_read_through, company_name, str(trade_date)
         )
 
+        from verumtrade.research.price_integrity import build_price_integrity
+
+        price_integrity = await asyncio.to_thread(build_price_integrity, company_name, str(trade_date))
+
         init_agent_state = self.propagator.create_initial_state(
             company_name,
             trade_date,
@@ -1470,6 +1482,7 @@ class VerumtradeGraph:
             macro_regime=macro_regime,
             pullback_vulnerability=pullback_vulnerability,
             sector_read_through=sector_read_through,
+            price_integrity=price_integrity,
         )
 
         args = self.propagator.get_graph_args()

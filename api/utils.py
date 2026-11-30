@@ -58,6 +58,7 @@ REPORT_PAYLOAD_KEYS = [
     "research_controller_log",
     "swing_thesis",
     "swing_thesis_validation",
+    "price_integrity",
     "price_context",
     "thesis_reference_price",
     "expectation_snapshot",

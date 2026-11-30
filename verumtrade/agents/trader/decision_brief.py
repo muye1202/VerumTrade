@@ -9,6 +9,7 @@ Direction = Literal["bullish", "bearish", "neutral", "risk_only"]
 Freshness = Literal["fresh", "stale", "unknown"]
 DecisionRelevance = Literal["entry", "exit", "sizing", "timing", "risk", "thesis"]
 
+from verumtrade.execution.decision_guard import NON_EXECUTABLE_SOURCES
 DOMAINS = ("market", "fundamentals", "news", "sentiment", "catalyst")
 CATALYST_OVERRIDES = {
     "freeze_new_buys",
@@ -302,8 +303,8 @@ def build_execution_plan_compiler(
         execution_intent = "ACT_NOW"
         decision_version = "v1"
         order_type = _session_safe_order_type(market_session_context)
-        if _anchor_is_verified_close(market_snapshot):
-            order_type = "LIMIT"  # a prior close is not an executable quote
+        if _anchor_is_not_executable(market_snapshot):
+            order_type = "LIMIT"  # a prior close or delayed quote is not executable
         limit_price = _round_price(reference_price) if order_type == "LIMIT" else None
         position_size_pct = _position_size_pct(setup_quality, scenario_analysis)
     else:
@@ -411,12 +412,12 @@ def apply_trader_self_audit(
             repaired["order_type"] = "LIMIT"
             repaired["limit_price"] = _round_price(reference_price)
             repairs.append("replaced MARKET with LIMIT at reference price for closed session")
-    if action in {"BUY", "SELL"} and _anchor_is_verified_close(market_snapshot):
+    if action in {"BUY", "SELL"} and _anchor_is_not_executable(market_snapshot):
         if str(repaired.get("order_type") or "").upper() == "MARKET":
-            violations.append("MARKET order blocked because the reference price is a prior close, not a live quote.")
+            violations.append("MARKET order blocked because the reference price is not an executable quote.")
             repaired["order_type"] = "LIMIT"
             repaired["limit_price"] = _round_price(reference_price)
-            repairs.append("replaced MARKET with LIMIT at the verified close")
+            repairs.append("replaced MARKET with LIMIT at the reference price")
 
     stop_loss = _float_or_none(repaired.get("stop_loss"))
     take_profit = _float_or_none(repaired.get("take_profit"))
@@ -787,8 +788,8 @@ def _concentration_flags(text: str) -> list[str]:
     return flags
 
 
-def _anchor_is_verified_close(snapshot: Any) -> bool:
-    return isinstance(snapshot, dict) and str(snapshot.get("source") or "") == "verified_close"
+def _anchor_is_not_executable(snapshot: Any) -> bool:
+    return isinstance(snapshot, dict) and str(snapshot.get("source") or "") in NON_EXECUTABLE_SOURCES
 
 
 def _reference_price(snapshot: Any) -> float | None:

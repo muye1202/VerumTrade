@@ -107,6 +107,9 @@ DEFAULT_CONFIG = {
         "enabled": _env_flag("VERUMTRADE_THESIS_STORE_ENABLED", True),
         "path": os.getenv("VERUMTRADE_THESIS_STORE_PATH", ""),
     },
+    # When true, check split adjustment in code (two vendors) and fetch a current quote when the
+    # analysis date is today, once per run. Degrades to no-op when data is unavailable.
+    "enable_price_integrity": _env_flag("VERUMTRADE_ENABLE_PRICE_INTEGRITY", True),
     # When true, build the cross-asset/regime/positioning "macro_regime" context bus once per
     # run and inject it into the news / catalyst / risk nodes (Tier-0 pullback-risk upgrade).
     # Reuses the discovery-lane snapshot builder; degrades to no-op when data is unavailable.
@@ -193,6 +196,17 @@ DEFAULT_CONFIG = {
         "get_global_news": "gdelt",
         # Example: "get_stock_data": "alpha_vantage",  # Override category default
         # Example: "get_news": "openai",               # Override category default
+    },
+
+    # Entry/exit mechanics for v2 plan branches (verumtrade/graph/plan_mechanics.py).
+    # legacy: orders exactly as the model wrote them. compiled: a confirmed breakout becomes a
+    # marketable limit with a max-chase cap; exits get a time exit and an optional close-based trail.
+    # Defaults are the 2026-11-27 dev choice (re-arm did not earn its place: one attempt; E1 exits: no target order).
+    # Env VERUMTRADE_PLAN_MECHANICS overrides the mode.
+    "execution": {
+        "plan_mechanics": "legacy",
+        "entry": {"buffer_atr": 0.25, "max_chase_atr": 1.0, "max_attempts": 1},
+        "exit": {"take_profit_fraction": 0.0, "trail_atr_mult": None, "max_hold_sessions": None},
     },
 
     # Discovery pipeline controls

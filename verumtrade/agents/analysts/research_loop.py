@@ -38,6 +38,7 @@ from verumtrade.agents.analysts.workbench import (
 from verumtrade.agents.utils.agent_runtime.context_budget import build_report_evidence_summary
 from verumtrade.agents.utils.llm.tool_binding import bind_tools_parallel_safe
 from verumtrade.dataflows.config import get_config
+from verumtrade.research.price_integrity import format_price_integrity
 
 
 ResearchStatus = Literal[
@@ -305,7 +306,11 @@ def run_analyst_research_turn(
     attempts: list[ResearchAttempt] = list(research.get("attempts") or [])
     deltas: list[AssessmentDelta] = list(research.get("deltas") or [])
 
+    integrity = format_price_integrity(state.get("price_integrity"))
+
     def invoke(workbench_block: str, tools: list[Any]):
+        if integrity:
+            workbench_block = f"{integrity}\n\n{workbench_block}"
         prompt = compose_prompt(workbench_block, tools)
         if tools:
             return (prompt | bind_tools_parallel_safe(llm, tools)).invoke(state["messages"])

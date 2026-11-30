@@ -19,8 +19,10 @@ from typing import Any, Callable
 from verumtrade.execution.decision_guard import (
     apply_verified_close_fallback,
     build_market_snapshot,
+    reference_quote_from_state,
     verified_close_from_state,
 )
+from verumtrade.research.price_integrity import format_price_integrity
 from verumtrade.research.calculations import (
     FORMULAS,
     CalculationError,
@@ -132,6 +134,10 @@ def load_price_context(
         }
     context = holding_return_distribution([c for _, c in keep], horizon_days, dates=[d for d, _ in keep])
     context["source"] = "get_stock_data"
+    # ATR(14) from the same series; the plan-mechanics compiler sizes entry buffers and trails with it.
+    from verumtrade.graph.plan_mechanics import atr_from_csv
+
+    context["atr_14"] = atr_from_csv(str(raw), end=end.isoformat())
     if keep:
         # Point-in-time anchor: the last close on or before as_of, from the same verified series.
         context["last_close"] = keep[-1][1]
@@ -377,6 +383,8 @@ End your reply with:
 
 REFERENCE PRICE: {reference_price}
 
+{price_integrity}
+
 HOLDING-PERIOD RETURN DISTRIBUTION (base rate, not a forecast):
 {price_context}
 
@@ -467,7 +475,12 @@ def create_thesis_compiler(
         horizon_days = max(1, round(sum(spec.trading_days_range) / 2))
         calendar_days = int(spec.weeks_range[1] * 7)
 
-        snapshot = state.get("market_snapshot") or {}
+        snapshot = state.get("market_snapshot") or build_market_snapshot(
+            symbol=ticker,
+            market_report=str(state.get("market_report") or ""),
+            quote=reference_quote_from_state(state),
+            snapshot_source=str(config.get("decision_snapshot_source") or "executor_quote_first"),
+        )
         reference_price = None
         for key in ("reference_price", "last_price", "last", "close"):
             try:
@@ -485,12 +498,7 @@ def create_thesis_compiler(
         if reference_price is None and verified_close:
             # No live quote: anchor on the last verified close at or before as_of, and publish
             # it in market_snapshot so the trader and risk judge use the same anchor.
-            base = snapshot or build_market_snapshot(
-                symbol=ticker,
-                market_report=str(state.get("market_report") or ""),
-                snapshot_source=str(config.get("decision_snapshot_source") or "executor_quote_first"),
-            )
-            snapshot_update = {"market_snapshot": apply_verified_close_fallback(base, verified_close)}
+            snapshot_update = {"market_snapshot": apply_verified_close_fallback(snapshot, verified_close)}
             reference_price = verified_close["value"]
             reference_ref = f"price_context.last_close@{verified_close['date']}"
         expectation_snapshot = (expectation_loader or build_expectation_snapshot)(ticker, as_of)
@@ -511,6 +519,7 @@ def create_thesis_compiler(
             horizon=spec.label,
             marker=THESIS_MARKER,
             operand_guide=OPERAND_GUIDE,
+            price_integrity=format_price_integrity(state.get("price_integrity")),
             reference_price=reference_price if reference_price is not None else "UNAVAILABLE (do not derive price levels)",
             price_context=json.dumps(
                 {k: price_context.get(k) for k in ("status", "horizon_trading_days", "sample_size", "quantiles", "selection_rule", "caveats", "missing")},

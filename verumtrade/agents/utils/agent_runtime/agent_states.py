@@ -140,6 +140,7 @@ class AgentState(_MessagesState):
     research_controller_log: Annotated[list, "Per-phase research controller selections, statuses, and costs"]
     swing_thesis: Annotated[dict, "Typed swing thesis compiled after research (SWING_THESIS_JSON)"]
     swing_thesis_validation: Annotated[dict, "Deterministic validation of the swing thesis"]
+    price_integrity: Annotated[dict, "Deterministic split-scale check and point-in-time quote"]
     price_context: Annotated[dict, "Holding-period return distribution with sample size and selection rule"]
     thesis_reference_price: Annotated[dict, "Reference price used for thesis levels and where it came from"]
     expectation_snapshot: Annotated[dict, "Consensus observations recorded on or before the as-of date"]

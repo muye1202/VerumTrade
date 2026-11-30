@@ -76,6 +76,11 @@ def _get_yahoo_short_data(symbol: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _parse_volume(text: str) -> int:
+    """FINRA volumes can be fractional (e.g. "8868714.183740")."""
+    return round(float(text)) if text.strip() else 0
+
+
 def _get_finra_short_volume(symbol: str, date: datetime) -> Optional[Dict[str, Any]]:
     """Fetch daily short volume from FINRA."""
     import requests
@@ -95,8 +100,8 @@ def _get_finra_short_volume(symbol: str, date: datetime) -> Optional[Dict[str, A
                 if len(parts) >= 5 and parts[1].upper() == symbol.upper():
                     return {
                         "date": parts[0],
-                        "short_volume": int(parts[2]) if parts[2] else 0,
-                        "total_volume": int(parts[4]) if parts[4] else 0,
+                        "short_volume": _parse_volume(parts[2]),
+                        "total_volume": _parse_volume(parts[4]),
                     }
     except Exception as e:
         logger.debug(f"FINRA short volume error: {e}")
