@@ -289,6 +289,12 @@ class Router:
             "data.alpaca.markets": "Alpaca market data",
             "paper-api.alpaca.markets": "broker account",
             "api.alpaca.markets": "broker account",
+            # Point-in-time news/social vendors whose replies are not in the frozen store.
+            "api.gdeltproject.org": "GDELT DOC API (not in the frozen store)",
+            "arctic-shift.photon-reddit.com": "Arctic Shift Reddit archive (not in the frozen store)",
+            "api.bsky.app": "Bluesky search (not in the frozen store)",
+            "public.api.bsky.app": "Bluesky search (not in the frozen store)",
+            "bsky.social": "Bluesky PDS (not in the frozen store)",
         }
 
     def send(self, request: requests.PreparedRequest) -> requests.Response:

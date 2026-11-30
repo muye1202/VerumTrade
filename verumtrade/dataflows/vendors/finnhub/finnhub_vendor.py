@@ -22,6 +22,22 @@ def _client() -> finnhub.Client:
     return finnhub.Client(api_key=key)
 
 
+def _call_with_retry(func, *args, **kwargs):
+    """Retry once after a dropped connection or timeout (seen through VPN proxies).
+
+    API errors (e.g. HTTP 403 on premium endpoints) are not retried.
+    """
+    import time
+
+    import requests
+
+    try:
+        return func(*args, **kwargs)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+        time.sleep(1.5)
+        return func(*args, **kwargs)
+
+
 def get_company_news_finnhub(
     ticker: str,
     start_date: str,
@@ -36,9 +52,10 @@ def get_company_news_finnhub(
     """
     try:
         client = _client()
-        articles = client.company_news(ticker, _from=start_date, to=end_date)
+        articles = _call_with_retry(client.company_news, ticker, _from=start_date, to=end_date)
     except Exception as e:
-        return f"Error fetching {ticker} news from Finnhub: {str(e)}"
+        # Raise so the router falls back; an error string would pass as news.
+        raise RuntimeError(f"Error fetching {ticker} news from Finnhub: {str(e)[:200]}") from e
 
     if not articles:
         return ""
@@ -74,9 +91,9 @@ def get_global_news_finnhub(
     """
     try:
         client = _client()
-        articles = client.general_news(category)
+        articles = _call_with_retry(client.general_news, category)
     except Exception as e:
-        return f"Error fetching global news from Finnhub: {str(e)}"
+        raise RuntimeError(f"Error fetching global news from Finnhub: {str(e)[:200]}") from e
 
     if not articles:
         return ""
@@ -110,11 +127,12 @@ def get_news_sentiment_finnhub(ticker: str) -> Dict[str, Any]:
     try:
         client = _client()
         data = client.news_sentiment(ticker)
-    except Exception:
-        return {
-            "ticker": ticker,
-            "error": "Failed to fetch sentiment data"
-        }
+    except Exception as exc:
+        # Raise (not an error dict) so the router falls back to the next sentiment vendor.
+        # Finnhub's news-sentiment endpoint is premium: free keys get HTTP 403 here.
+        raise RuntimeError(f"Finnhub news sentiment unavailable for {ticker}: {str(exc)[:160]}") from exc
+    if not data:
+        raise RuntimeError(f"Finnhub returned no news sentiment for {ticker}")
 
     return {
         "ticker": ticker,

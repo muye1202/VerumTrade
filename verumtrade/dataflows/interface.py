@@ -27,7 +27,8 @@ from .vendors.alpha_vantage.alpha_vantage import (
     get_income_statement as get_alpha_vantage_income_statement,
     get_insider_transactions as get_alpha_vantage_insider_transactions,
     get_insider_sentiment as get_alpha_vantage_insider_sentiment,
-    get_news as get_alpha_vantage_news
+    get_news as get_alpha_vantage_news,
+    get_news_sentiment as get_alpha_vantage_news_sentiment,
 )
 from .vendors.alpha_vantage.alpha_vantage_common import AlphaVantageRateLimitError
 from .vendors.twelve_data.twelve_data import get_indicator as get_twelve_data_indicator
@@ -306,8 +307,10 @@ VENDOR_METHODS = {
         "local": get_finnhub_company_insider_transactions,
     },
     "get_news_sentiment": {
-        "finnhub": get_news_sentiment_finnhub,
+        # Fallback order matters: Finnhub's endpoint is premium-only (free keys get 403).
+        "alpha_vantage": get_alpha_vantage_news_sentiment,
         "gdelt": get_news_sentiment_gdelt,
+        "finnhub": get_news_sentiment_finnhub,
     },
     "get_recent_sec_filings": {
         "sec_edgar": fetch_recent_filings,
@@ -317,6 +320,33 @@ VENDOR_METHODS = {
         "bluesky": get_social_posts_bluesky,
     },
 }
+
+# Config values that switch a tool off: the router returns a short notice and calls nothing.
+DISABLED_VENDOR_VALUES = {"none", "off", "disabled"}
+
+# Vendors whose results add to, but cannot stand in for, the tool's main data.
+# get_news: an issuer's 8-K list is not a news feed, so when only SEC answered,
+# the fallbacks still run to supply headlines. (Ignored when every configured
+# vendor is supplementary, e.g. get_news="sec_edgar".)
+SUPPLEMENTARY_VENDORS = {"get_news": {"sec_edgar"}}
+
+
+def _empty_result_reason(value) -> str | None:
+    """Why a vendor result carries no data (so the router tries the next vendor), else None."""
+    if value is None:
+        return "returned None"
+    if isinstance(value, str):
+        return "returned empty output" if not value.strip() else None
+    if isinstance(value, dict):
+        if not value:
+            return "returned an empty dict"
+        if value.get("error"):
+            return f"returned an error: {str(value.get('error'))[:200]}"
+        return None
+    if isinstance(value, (list, tuple)) and not value:
+        return "returned an empty list"
+    return None
+
 
 def get_category_for_method(method: str) -> str:
     """Get the category that contains the specified method."""
@@ -347,19 +377,42 @@ def route_to_vendor(method: str, *args, **kwargs):
     vendor_config = get_vendor(category, method)
 
     # Handle comma-separated vendors
-    primary_vendors = [v.strip() for v in vendor_config.split(',')]
+    primary_vendors = [v.strip() for v in str(vendor_config).split(',') if v.strip()]
 
     if method not in VENDOR_METHODS:
         raise ValueError(f"Method '{method}' not supported")
 
+    if primary_vendors and all(v.lower() in DISABLED_VENDOR_VALUES for v in primary_vendors):
+        _append_vendor_telemetry(
+            {
+                "method": method,
+                "category": category,
+                "configured_vendors": primary_vendors,
+                "successful_vendor": None,
+                "vendor_attempt_count": 0,
+                "attempts": [],
+                "status": "disabled",
+                "latency_ms": round((time.perf_counter() - started) * 1000.0, 3),
+                "result_count": 0,
+                "result_chars": 0,
+            }
+        )
+        return f"[{method} is disabled for this run (data vendor set to '{vendor_config}'); no data was fetched.]"
+    primary_vendors = [v for v in primary_vendors if v.lower() not in DISABLED_VENDOR_VALUES]
+
     # Get all available vendors for this method for fallback
     all_available_vendors = list(VENDOR_METHODS[method].keys())
-    
-    # Create fallback vendor list: primary vendors first, then remaining vendors as fallbacks
+
+    # Create fallback vendor list: primary vendors first, then remaining vendors as fallbacks.
+    # Model-written vendors (paid LLM calls) are never implicit fallbacks; configure them explicitly.
     fallback_vendors = primary_vendors.copy()
     for vendor in all_available_vendors:
-        if vendor not in fallback_vendors:
+        if vendor not in fallback_vendors and vendor not in MODEL_SYNTHESIS_VENDORS:
             fallback_vendors.append(vendor)
+
+    supplementary = set(SUPPLEMENTARY_VENDORS.get(method, ()))
+    if all(v in supplementary for v in primary_vendors):
+        supplementary = set()
 
     # Debug: Print fallback ordering
     primary_str = " → ".join(primary_vendors)
@@ -373,15 +426,17 @@ def route_to_vendor(method: str, *args, **kwargs):
 
     # Track results and execution state
     results = []
+    has_main_result = False
     vendor_attempt_count = 0
     any_primary_vendor_attempted = False
     successful_vendor = None
     attempts: list[dict] = []
 
     for vendor in fallback_vendors:
-        # Fallbacks only fill in when every configured (primary) vendor came back empty;
-        # a multi-vendor config collects from its primaries, not from the fallbacks too.
-        if results and vendor not in primary_vendors:
+        # Fallbacks only fill in when every configured (primary) vendor came back empty
+        # (or only supplementary vendors answered); a multi-vendor config collects from
+        # its primaries, not from the fallbacks too. One fallback is enough.
+        if has_main_result and vendor not in primary_vendors:
             break
         if vendor not in VENDOR_METHODS[method]:
             if vendor in primary_vendors:
@@ -437,6 +492,14 @@ def route_to_vendor(method: str, *args, **kwargs):
             try:
                 logger.debug("Calling %s from vendor '%s'", impl_func.__name__, vendor_name)
                 result = _call_vendor_impl(impl_func, *args, **kwargs)
+                empty_reason = _empty_result_reason(result)
+                if empty_reason:
+                    # Empty or error-shaped output is not a result: let the next vendor run.
+                    attempt.setdefault("empty", []).append(
+                        {"implementation": impl_func.__name__, "reason": empty_reason[:300]}
+                    )
+                    logger.debug("%s from vendor '%s' %s", impl_func.__name__, vendor_name, empty_reason)
+                    continue
                 vendor_results.append(result)
                 logger.debug("%s from vendor '%s' completed successfully", impl_func.__name__, vendor_name)
                     
@@ -495,7 +558,10 @@ def route_to_vendor(method: str, *args, **kwargs):
             attempt["result_chars"] = sum(_safe_result_chars(vr) for vr in vendor_results)
             attempt["latency_ms"] = round((time.perf_counter() - attempt_started) * 1000.0, 3)
             results.extend(vendor_results)
+            if vendor not in supplementary:
+                has_main_result = True
             successful_vendor = vendor
+            attempt["supplementary"] = vendor in supplementary
             result_summary = f"Got {len(vendor_results)} result(s)"
             logger.debug("Vendor '%s' succeeded - %s", vendor, result_summary)
 
@@ -516,7 +582,7 @@ def route_to_vendor(method: str, *args, **kwargs):
             
             # Stopping logic: Stop after first successful vendor for single-vendor configs
             # Multiple vendor configs (comma-separated) may want to collect from multiple sources
-            if len(primary_vendors) == 1:
+            if len(primary_vendors) == 1 and has_main_result:
                 logger.debug(
                     "Stopping after successful vendor '%s' (single-vendor config)",
                     vendor,

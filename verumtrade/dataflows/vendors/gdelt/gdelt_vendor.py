@@ -8,9 +8,13 @@ Point-in-time rule: an article is visible only if GDELT's crawl time
 (``seendate``, 15-minute resolution) is on or before the decision cutoff
 (``point_in_time_cutoff_et`` on the end date, default 18:30 ET).
 
-GDELT asks for at most one request every 5 seconds; the shared client spaces
-calls and retries once after a throttle reply. Only titles, URLs and metadata
-are kept: article text stays with the publishers.
+GDELT asks for at most one request every 5 seconds, and enforces it per client
+IP: behind a shared exit IP (VPN/proxy) it can answer 429 even to a client that
+has been idle for minutes. So the one process-wide client spaces calls 6 s apart,
+never retries a throttle reply, and then fails fast for a cooldown (stored on
+disk, so later runs skip GDELT too) instead of retrying for ~40 s. Responses are
+cached on disk for a few hours. Only titles, URLs and metadata are kept: article
+text stays with the publishers.
 """
 
 from __future__ import annotations
@@ -30,13 +34,23 @@ from verumtrade.dataflows.vendors.shared.point_in_time import (
     to_utc,
     visible,
 )
-from verumtrade.dataflows.vendors.shared.polite_http import PoliteHttpClient
+from verumtrade.dataflows.vendors.shared.polite_http import PoliteHttpClient, PoliteHttpError
 
 DOC_API_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GLOBAL_MARKET_QUERY = "theme:ECON_STOCKMARKET sourcelang:english sourcecountry:US"
 _THROTTLE_MARKER = "please limit requests"
 
-_client = PoliteHttpClient(min_interval_seconds=6.0, cache_ttl_seconds=1800.0, retry_wait_seconds=12.0)
+COOLDOWN_SECONDS = 600.0
+
+_client = PoliteHttpClient(
+    min_interval_seconds=6.0,
+    cache_ttl_seconds=6 * 3600.0,
+    timeout_seconds=25.0,
+    max_attempts=1,
+    max_in_flight=1,
+    cooldown_seconds=COOLDOWN_SECONDS,
+    disk_cache_name="gdelt",
+)
 
 
 def _gdelt_stamp(ts) -> str:
@@ -164,9 +178,10 @@ def get_news_sentiment_gdelt(ticker: str, curr_date: str = "", look_back_days: i
     # A bucket is only known once it has closed.
     step = (points[1][0] - points[0][0]) if len(points) > 1 else timedelta(hours=1)
     points = [(ts, value) for ts, value in points if ts + step <= cutoff]
-    if not points:
-        return {"ticker": ticker, "source": "gdelt", "error": "No GDELT tone data in window", "known_by": fmt_et(cutoff)}
-    nonzero = [value for _, value in points if value != 0.0] or [0.0]
+    if not any(value != 0.0 for _, value in points):
+        # No bucket had coverage (or none closed): raise so the router tries the next sentiment vendor instead of passing on an error dict.
+        raise PoliteHttpError(f"No GDELT tone data for {ticker} in the window ending {fmt_et(cutoff)}")
+    nonzero = [value for _, value in points if value != 0.0]
     last_day = [value for ts, value in points if ts >= cutoff - timedelta(days=1) and value != 0.0]
     avg = statistics.fmean(nonzero)
     recent = statistics.fmean(last_day) if last_day else None

@@ -170,8 +170,10 @@ DEFAULT_CONFIG = {
         "technical_indicators": "alpaca",    # Options: alpaca, yfinance, alpha_vantage, twelve_data, local
         "fundamental_data": "alpha_vantage", # Options: openai, alpha_vantage, local
         "news_data": "alpha_vantage",        # Options: alpha_vantage, finnhub, gdelt, sec_edgar, openai, local
-        # Comma-separated = collect from each. Both are free, keyless, point-in-time.
-        "social_data": "arctic_shift,bluesky",  # Options: arctic_shift (Reddit), bluesky
+        # Comma-separated = collect from each. Both are free and point-in-time; "none" turns
+        # the tool off. Bluesky reads one search page per query unless BLUESKY_HANDLE and
+        # BLUESKY_APP_PASSWORD are set (optional login, then up to 3 pages).
+        "social_data": "arctic_shift,bluesky",  # Options: arctic_shift (Reddit), bluesky, none
     },
 
     # Point-in-time cutoff for historical news/social vendors (gdelt, sec_edgar news,
@@ -182,6 +184,8 @@ DEFAULT_CONFIG = {
     # subreddit (pages hold 100-1000 posts, newest first; busy subs may be partial).
     "social_subreddits": ["wallstreetbets", "stocks", "investing", "StockMarket"],
     "social_max_pages_per_subreddit": 6,
+    # Wall-clock budget (seconds) for one Reddit scan; unfinished subreddits are labelled partial.
+    "social_time_budget_seconds": 20,
     # Optional ticker -> search phrase overrides for keyword-based vendors.
     # News (gdelt) defaults to the SEC company name without legal suffixes
     # ("Micron Technology"); social defaults to the short form ("Micron").
@@ -190,10 +194,19 @@ DEFAULT_CONFIG = {
 
     # Tool-level configuration (takes precedence over category-level)
     "tool_vendors": {
-        # Point-in-time news by default: GDELT headlines plus the issuer's own 8-K filings.
+        # Company news: Finnhub headlines, plus the issuer's own 8-K filings (SEC) and GDELT
+        # headlines when GDELT answers. Measured 2026-11-30: Alpha Vantage NEWS_SENTIMENT is
+        # premium-only on free keys, and GDELT throttles per client IP (often unusable behind
+        # a shared VPN/proxy exit), so neither is the main source. If only SEC answers, the
+        # router still falls back (alpha_vantage, ...) for headlines.
+        # For point-in-time research runs, set "gdelt,sec_edgar".
         # (Set per tool because the news_data category also covers insider tools.)
-        "get_news": "gdelt,sec_edgar",
-        "get_global_news": "gdelt",
+        "get_news": "finnhub,sec_edgar,gdelt",
+        # Sentiment: GDELT tone is the only free point-in-time source (Finnhub's endpoint and
+        # Alpha Vantage NEWS_SENTIMENT are premium); they remain fallbacks for paid keys.
+        "get_news_sentiment": "gdelt",
+        # Market news: Finnhub, then GDELT's market query if Finnhub fails.
+        "get_global_news": "finnhub",
         # Example: "get_stock_data": "alpha_vantage",  # Override category default
         # Example: "get_news": "openai",               # Override category default
     },

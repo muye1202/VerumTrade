@@ -268,11 +268,12 @@ def test_router_exposes_new_vendors():
     assert set(interface.VENDOR_METHODS["get_social_posts"]) == {"arctic_shift", "bluesky"}
 
 
-def test_default_news_vendors_are_point_in_time():
+def test_default_news_vendors():
     from verumtrade.default_config import DEFAULT_CONFIG
 
-    assert DEFAULT_CONFIG["tool_vendors"]["get_news"] == "gdelt,sec_edgar"
-    assert DEFAULT_CONFIG["tool_vendors"]["get_global_news"] == "gdelt"
+    # GDELT throttles per client IP (often unusable behind a shared proxy), so it is an extra.
+    assert DEFAULT_CONFIG["tool_vendors"]["get_news"] == "finnhub,sec_edgar,gdelt"
+    assert DEFAULT_CONFIG["tool_vendors"]["get_global_news"] == "finnhub"
     # Insider tools share the news_data category and must keep their vendor.
     assert DEFAULT_CONFIG["data_vendors"]["news_data"] == "alpha_vantage"
 

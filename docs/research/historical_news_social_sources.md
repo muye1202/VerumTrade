@@ -235,6 +235,38 @@ point-in-time rule above, with the cutoff set by `point_in_time_cutoff_et`, defa
   * GDELT **global** news ⚠️: returned empty once, and the follow-up check was throttled, so this is unverified.
   * Bluesky ⚠️: intermittent HTTP 403 ("forbidden by administrative rules") on keyless search. Single calls succeed.
 
+## 6b. Live-run fixes (2026-11-30)
+
+A live check (MU as of 2026-11-27, no LLM) returned empty company news. Measured causes and fixes:
+
+* **GDELT** answered HTTP 429 to 10 of 11 requests over 15 minutes, including after 2 and 5 minutes with no requests
+  from this machine and for the market-wide query. The machine sends traffic through a VPN proxy (fake-IP DNS), so
+  the throttle follows the shared exit IP, not our request pattern. A 429 takes 10–20 s to arrive. The client now
+  makes one attempt (no retry), then fails fast for 10 minutes. The cooldown is stored under
+  `<data_cache_dir>/polite_http/gdelt/`, so later runs skip GDELT too. Replies are cached on disk for 6 hours.
+  GDELT is an extra source, not a default primary.
+* **Alpha Vantage `NEWS_SENTIMENT` is a premium endpoint** for this free key, even with only `tickers=MU`.
+  The old code passed its notice text on as news. Notices now raise and an empty feed returns `""`.
+* **Finnhub `news-sentiment` is premium** (HTTP 403). It now raises instead of returning an error dict.
+* **Router:** `None`, blank strings, empty containers and dicts with an `error` key count as empty, so the next
+  vendor runs. SEC 8-K is *supplementary* for `get_news`: if only SEC answers, one fallback still supplies
+  headlines. Model-synthesis vendors (`openai`, paid) are never implicit fallbacks. `none`/`off` disables a tool.
+* **Defaults:** `get_news` = `finnhub,sec_edgar,gdelt`; `get_global_news` = `finnhub` (GDELT is the fallback);
+  `get_news_sentiment` = `gdelt` (Alpha Vantage, Finnhub fallbacks for paid keys). With free keys on this network,
+  sentiment has no working source. The tool says "unknown, not neutral" instead of raising.
+* **Bluesky:** unauthenticated `api.bsky.app` serves the first search page but answers cursor pagination with
+  HTTP 403 "Request forbidden by administrative rules". `public.api.bsky.app` refuses search. The PDS
+  (`bsky.social`) answers `AuthMissing` without a token. The vendor now reads one page per query and labels the
+  output partial. Optional login (`BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD`, an app password) uses the PDS and
+  allows 3 pages. Login is untested live because no account is configured.
+* **Arctic Shift:** subreddits are scanned in parallel, with 2 requests open at most (4 drew HTTP 422 "slow down")
+  and starts spaced 1 s apart. `X-RateLimit-Reset` (the rate window's reset, up to 60 s) is no longer used as a
+  retry wait. There is a 20 s budget per scan (`social_time_budget_seconds`), and unfinished subreddits are
+  labelled partial. MU went from 69 s to about 21 s.
+* **Backtest:** `plan.DATA_VENDORS["social_data"] = "none"`, and replay marks the GDELT, Arctic Shift and Bluesky
+  hosts `unavailable`. A fallback to them is recorded and refused without network access. This changes the
+  harness hash, so existing run sets must be resumed from their pinned code.
+
 ## 7. Suggested next steps (not done here)
 
 1. Build a GDELT DOC + SEC 8-K fetcher into the backtest's one-time download, using the PIT columns above.

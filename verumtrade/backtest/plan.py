@@ -117,6 +117,8 @@ DATA_VENDORS = {
     "technical_indicators": "twelve_data",
     "fundamental_data": "yfinance",
     "news_data": "finnhub",
+    # The frozen store has no social archive; "none" keeps get_social_posts off the live hosts.
+    "social_data": "none",
 }
 
 # Measured on an earlier live run; used only for estimates until real runs exist.

@@ -165,10 +165,18 @@ async def get_news_sentiment(
 ) -> str:
     """
     Get pre-computed news sentiment for a ticker.
-    Finnhub returns bullish/bearish percentages and buzz; GDELT returns average article
-    tone and its last-24h change as of curr_date.
+    Alpha Vantage returns relevance-weighted ticker sentiment; GDELT returns average
+    article tone and its last-24h change as of curr_date; Finnhub returns
+    bullish/bearish percentages and buzz. Says so plainly when no source is available.
     """
-    return await asyncio.to_thread(route_to_vendor, "get_news_sentiment", ticker, curr_date=curr_date)
+    try:
+        return await asyncio.to_thread(route_to_vendor, "get_news_sentiment", ticker, curr_date=curr_date)
+    except Exception as e:
+        return (
+            f"No news sentiment data available for {ticker}"
+            f"{f' as of {curr_date}' if curr_date else ''}: every sentiment source failed "
+            f"({type(e).__name__}). Treat sentiment as unknown, not neutral."
+        )
 
 
 @tool
@@ -183,9 +191,15 @@ async def get_social_posts(
     curr_date. Includes post counts per source so attention can be gauged.
     Uses the configured social_data vendors.
     """
-    return await asyncio.to_thread(
-        route_to_vendor, "get_social_posts", ticker, curr_date, look_back_days=int(look_back_days)
-    )
+    try:
+        return await asyncio.to_thread(
+            route_to_vendor, "get_social_posts", ticker, curr_date, look_back_days=int(look_back_days)
+        )
+    except Exception as e:
+        return (
+            f"No social posts available for {ticker} as of {curr_date}: every social source failed "
+            f"({type(e).__name__}). Treat social attention as unknown, not zero."
+        )
 
 @tool
 async def get_recent_sec_filings(

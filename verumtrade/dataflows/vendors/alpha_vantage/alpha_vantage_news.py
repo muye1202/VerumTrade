@@ -4,18 +4,27 @@ from .alpha_vantage_common import _make_api_request, format_datetime_for_api
 from ...config import get_config
 
 
+def _news_payload(raw: str) -> dict:
+    """Parse a NEWS_SENTIMENT reply; raise on anything that is not a feed (errors, notices)."""
+    try:
+        payload = json.loads(raw)
+    except Exception as exc:
+        raise ValueError(f"Alpha Vantage NEWS_SENTIMENT returned non-JSON: {str(raw)[:160]}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("feed"), list):
+        detail = payload.get("Information") or payload.get("Error Message") or payload.get("Note") if isinstance(payload, dict) else None
+        raise ValueError(f"Alpha Vantage NEWS_SENTIMENT returned no feed: {str(detail or raw)[:160]}")
+    return payload
+
+
 def _compact_news_payload(raw: str, ticker: str, start_date: str, end_date: str) -> str:
     cfg = get_config()
     max_items = int(cfg.get("news_max_items", 12))
 
-    try:
-        payload = json.loads(raw)
-    except Exception:
-        return raw
-
-    feed = payload.get("feed")
-    if not isinstance(feed, list):
-        return raw
+    payload = _news_payload(raw)
+    feed = payload["feed"]
+    if not feed:
+        # No items is an empty result, so the router moves on to the next vendor.
+        return ""
 
     lines = []
     lines.append(f"## {ticker.upper()} Alpha Vantage News, from {start_date} to {end_date}:")
@@ -195,3 +204,57 @@ def get_insider_sentiment(ticker: str, curr_date: str) -> str:
     except Exception as e:
         return f"No insider sentiment data available for {ticker}. Reason: {type(e).__name__}: {e}"
 
+
+
+def get_news_sentiment(ticker: str, curr_date: str = "", look_back_days: int = 7) -> dict:
+    """Relevance-weighted Alpha Vantage ticker sentiment over the look-back window.
+
+    Built from the same NEWS_SENTIMENT feed as ``get_news``: each article carries a
+    per-ticker sentiment score (-1 bearish .. +1 bullish) and a relevance score.
+    Raises when there is no feed or no article about the ticker, so the router can
+    fall back. Used for live runs; Alpha Vantage gives no point-in-time guarantee.
+    """
+    from datetime import datetime, timedelta
+
+    end = datetime.strptime(str(curr_date)[:10], "%Y-%m-%d") if curr_date else datetime.now()
+    start = end - timedelta(days=int(look_back_days))
+    raw = _make_api_request(
+        "NEWS_SENTIMENT",
+        {
+            "tickers": ticker,
+            "time_from": start.strftime("%Y%m%dT0000"),
+            "time_to": end.strftime("%Y%m%dT2359"),
+            "sort": "LATEST",
+            "limit": "200",
+        },
+    )
+    feed = _news_payload(str(raw))["feed"]
+    symbol = str(ticker).upper()
+    scored = []
+    labels: dict[str, int] = {}
+    for item in feed:
+        for row in item.get("ticker_sentiment") or []:
+            if str(row.get("ticker") or "").upper() != symbol:
+                continue
+            try:
+                score = float(row.get("ticker_sentiment_score"))
+                relevance = float(row.get("relevance_score") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            scored.append((score, relevance))
+            label = str(row.get("ticker_sentiment_label") or "Unknown")
+            labels[label] = labels.get(label, 0) + 1
+    if not scored:
+        raise ValueError(f"Alpha Vantage has no ticker-level sentiment for {symbol} in the window")
+    weight = sum(rel for _, rel in scored)
+    weighted = sum(score * rel for score, rel in scored) / weight if weight else sum(s for s, _ in scored) / len(scored)
+    return {
+        "ticker": symbol,
+        "source": "alpha_vantage",
+        "window": f"{start:%Y-%m-%d} to {end:%Y-%m-%d}",
+        "articles": len(scored),
+        "relevance_weighted_sentiment": round(weighted, 4),
+        "mean_sentiment": round(sum(s for s, _ in scored) / len(scored), 4),
+        "label_counts": labels,
+        "note": "Alpha Vantage ticker sentiment: -1 bearish .. +1 bullish; |x| < 0.15 is neutral. Not a price forecast.",
+    }
