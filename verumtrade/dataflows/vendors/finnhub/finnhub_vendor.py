@@ -33,7 +33,9 @@ def _call_with_retry(func, *args, **kwargs):
 
     try:
         return func(*args, **kwargs)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+        if str(exc).startswith("BACKTEST_"):
+            raise  # a backtest replay refusal is final, not a dropped connection
         time.sleep(1.5)
         return func(*args, **kwargs)
 

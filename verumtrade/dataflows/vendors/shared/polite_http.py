@@ -226,7 +226,7 @@ class PoliteHttpClient:
                     # Connection resets / TLS EOFs / timeouts (seen through VPN proxies):
                     # retry while attempts remain, else fail as a PoliteHttpError. Only a
                     # client with a cooldown (GDELT) then pauses, so the next call fails fast.
-                    if attempt < self.max_attempts - 1:
+                    if attempt < self.max_attempts - 1 and not str(exc).startswith("BACKTEST_"):
                         time.sleep(min(self.retry_wait_seconds, 2.0))
                         continue
                     self._start_cooldown()

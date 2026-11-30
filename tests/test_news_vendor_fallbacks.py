@@ -415,3 +415,25 @@ def test_arctic_shift_ignores_rate_window_reset_header():
     response = FakeResponse({"error": "Timeout. Maybe slow down a bit"}, status=422, headers={"X-RateLimit-Reset": "28"})
     assert vendor._client._retry_after(response) == vendor._client.retry_wait_seconds <= 2.0
     assert vendor._client._slots._initial_value == 2
+
+
+def test_backtest_replay_refusal_is_not_retried(monkeypatch):
+    from verumtrade.backtest.replay import ReplayDataError
+    from verumtrade.dataflows.vendors.finnhub import finnhub_vendor
+
+    class Refused:
+        calls = 0
+
+        def company_news(self, ticker, _from, to):
+            Refused.calls += 1
+            raise ReplayDataError("BACKTEST_UNAVAILABLE: Finnhub news")
+
+    monkeypatch.setattr(finnhub_vendor, "_client", lambda: Refused())
+    with pytest.raises(RuntimeError, match="BACKTEST_UNAVAILABLE"):
+        finnhub_vendor.get_company_news_finnhub("MU", "2026-11-20", "2026-11-27")
+    assert Refused.calls == 1
+
+    session = FakeSession(lambda url, params: (_ for _ in ()).throw(ReplayDataError("BACKTEST_UNAVAILABLE: x")))
+    with pytest.raises(PoliteHttpError):
+        PoliteHttpClient(min_interval_seconds=0, retry_wait_seconds=0, session=session).get_text("https://x/a")
+    assert len(session.calls) == 1
