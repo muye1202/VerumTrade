@@ -1,10 +1,21 @@
-from typing import Annotated
-from datetime import datetime
+from typing import Annotated, Optional
+from datetime import datetime, timedelta
 from dateutil.relativedelta import relativedelta
 import pandas as pd
 import yfinance as yf
 import os
 from .stockstats_utils import StockstatsUtils
+
+
+def _yf_exclusive_end(end_date: str, now: Optional[datetime] = None) -> str:
+    """yfinance's ``end`` is exclusive. Return the bound that includes ``end_date``'s bar,
+    unless that session has not closed yet (16:00 ET); a still-trading bar is not a close."""
+    from verumtrade.utils.market_session import _now_et, session_close_et
+
+    close = session_close_et(end_date)
+    if close is None or _now_et(now) < close:
+        return end_date
+    return (datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _raise_vendor_error(action: str, ticker: str, err: Exception) -> None:
@@ -36,7 +47,7 @@ def get_YFin_data_online(
     ticker = yf.Ticker(symbol.upper())
 
     # Fetch historical data for the specified date range
-    data = ticker.history(start=start_date, end=end_date)
+    data = ticker.history(start=start_date, end=_yf_exclusive_end(end_date))
 
     # Check if data is empty
     if data.empty:

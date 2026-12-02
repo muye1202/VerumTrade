@@ -211,7 +211,8 @@ def test_pipeline_vendor_code_runs_on_the_store(session, monkeypatch):
     from verumtrade.agents.utils.market_data.dark_pool_tools import _get_finra_short_volume
 
     csv = get_YFin_data_online(SYMBOL, "2026-03-01", AS_OF)
-    assert "2026-03-24" in csv and f"\n{AS_OF}" not in csv  # yfinance's end date is exclusive
+    # The decision is after the as-of close (18:30 ET), so the as-of bar is included, as with Alpaca.
+    assert "2026-03-24" in csv and f"\n{AS_OF}" in csv
     news = get_company_news_finnhub(SYMBOL, "2026-03-20", AS_OF)
     assert "BEFORE CUTOFF" in news and "LEAK" not in news
     rsi = get_indicator(SYMBOL, "rsi", AS_OF, 30)
@@ -219,7 +220,7 @@ def test_pipeline_vendor_code_runs_on_the_store(session, monkeypatch):
     assert "Total Revenue" in get_income_statement(SYMBOL, "quarterly", AS_OF)
     assert [r["date"] for r in get_earnings_calendar_finnhub(AS_OF, "2026-05-09")] == [AS_OF, "2026-04-02"]
     info = build_price_integrity(SYMBOL, AS_OF)
-    assert info["quote"]["reference_price"] > 100 and info["last_close_date"] == "2026-03-24" and info["splits"] == []
+    assert info["quote"]["reference_price"] > 100 and info["last_close_date"] == AS_OF and info["splits"] == []
     client = SecClient(min_interval_seconds=0)
     assert len(client.list_filings(SYMBOL, as_of="2026-12-31", limit=50)) == 3  # later filings do not exist here
     assert _get_finra_short_volume(SYMBOL, pd.Timestamp("2026-03-24").to_pydatetime())["short_volume"] == 40
