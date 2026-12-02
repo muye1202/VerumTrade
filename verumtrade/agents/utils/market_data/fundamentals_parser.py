@@ -420,6 +420,9 @@ def _add_fact(
 ) -> None:
     if value is None:
         return
+    fact_id = _fact_id("fact_fundamentals", period.get("statement_type") or "statement", period.get("period_end"), metric)
+    if any(fact.get("id") == fact_id for fact in facts):
+        return
     statement_type = period.get("statement_type") or "statement"
     period_end = period.get("period_end")
     facts.append(
@@ -436,6 +439,37 @@ def _add_fact(
             "source_type": "vendor",
         }
     )
+
+
+def _add_cashflow_facts(
+    facts: list[dict[str, Any]],
+    *,
+    symbol: str,
+    curr_date: str,
+    periods: list[dict[str, Any]],
+) -> None:
+    period = next((p for p in periods if p.get("operating_cashflow") is not None), None)
+    if period is None:
+        return
+    period_end = period.get("period_end")
+    ocf = period.get("operating_cashflow")
+    net_income = period.get("net_income")
+    conversion = _safe_ratio(ocf, net_income) if net_income and float(net_income) > 0 else None
+    detail = ""
+    if conversion is not None:
+        quality = "strong" if conversion >= 1.0 else "weak" if conversion < 0.8 else "adequate"
+        detail = f" (net income {net_income}; OCF/net income {conversion:.2f}x, {quality} cash conversion)"
+    cash_period = {**period, "statement_type": "cashflow"}
+    for metric, value, suffix in (
+        ("operating_cashflow", ocf, detail),
+        ("operating_cashflow_margin", period.get("operating_cashflow_margin"), detail),
+    ):
+        if value is None:
+            continue
+        before = len(facts)
+        _add_fact(facts, symbol=symbol, curr_date=curr_date, period=cash_period, metric=metric, value=value)
+        if suffix and len(facts) > before:
+            facts[-1]["claim"] += suffix
 
 
 def build_fundamentals_packet(
@@ -455,6 +489,10 @@ def build_fundamentals_packet(
         "operating_cashflow_margin",
         "net_cash",
     )
+    # Cash-flow and income lines arrive as separate statements, so per-statement periods never
+    # carry both OCF and revenue. Take the latest combined period with OCF and emit it first,
+    # so the cap on facts below cannot drop it.
+    _add_cashflow_facts(facts, symbol=symbol, curr_date=curr_date, periods=parsed["latest_periods"])
     for period in parsed["periods"]:
         for metric in fact_metrics:
             _add_fact(
@@ -494,6 +532,18 @@ def build_fundamentals_packet(
                 parsed["latest_periods"][0].get("net_margin")
                 if parsed["latest_periods"]
                 else None
+            ),
+            "latest_operating_cashflow": next(
+                (p.get("operating_cashflow") for p in parsed["latest_periods"] if p.get("operating_cashflow") is not None),
+                None,
+            ),
+            "latest_operating_cashflow_margin": next(
+                (
+                    p.get("operating_cashflow_margin")
+                    for p in parsed["latest_periods"]
+                    if p.get("operating_cashflow_margin") is not None
+                ),
+                None,
             ),
         },
         "reconciliation_flags": parsed["reconciliation_flags"],

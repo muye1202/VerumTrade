@@ -130,6 +130,20 @@ def _alpaca_client():
         raise AlpacaConnectionError(f"Failed to initialize Alpaca client: {e}") from e
 
 
+def _daily_bar_adjustment():
+    """Split-adjusted daily bars.
+
+    Raw bars put a stock split inside the history as a crash (SNDK's 8:1 split on
+    2026-11-20 read as -88% in five days), which corrupts returns, ATR and
+    moving averages. Split adjustment keeps every bar on today's share basis,
+    like yfinance's ``auto_adjust`` series. Dividends stay unadjusted so closes
+    still match printed prices on non-split days.
+    """
+    from alpaca.data.enums import Adjustment  # type: ignore
+
+    return Adjustment.SPLIT
+
+
 def _fetch_alpaca_daily_bars_df(symbol: str, start_date: str, end_date: str):
     """
     Fetch daily bars from Alpaca and return a pandas DataFrame with Yahoo-like columns.
@@ -162,7 +176,7 @@ def _fetch_alpaca_daily_bars_df(symbol: str, start_date: str, end_date: str):
             timeframe=TimeFrame.Day,
             start=start_dt,
             end=end_dt,
-            adjustment=None,
+            adjustment=_daily_bar_adjustment(),
         )
         bars = client.get_stock_bars(req)
     except Exception as e:
@@ -266,7 +280,7 @@ def get_stock_data_alpaca_batch(
             timeframe=TimeFrame.Day,
             start=start_dt,
             end=end_dt,
-            adjustment=None,
+            adjustment=_daily_bar_adjustment(),
         )
         bars = client.get_stock_bars(req)
     except Exception as e:

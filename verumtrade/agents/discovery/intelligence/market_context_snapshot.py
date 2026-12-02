@@ -132,8 +132,9 @@ class PreStage0IntelligenceBuilder:
     def _fetch_series(self, symbol: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
         route_fn = self.config.get("_route_to_vendor")
         if route_fn is None:
-            from verumtrade.dataflows.interface import route_to_vendor
-            route_fn = route_to_vendor
+            # Numeric series: fetch it whole, not clipped for a prompt.
+            from verumtrade.dataflows.interface import route_to_vendor_raw
+            route_fn = route_to_vendor_raw
 
         cfg = self._cache_cfg(ttl_hours=24)
         key = stable_key({

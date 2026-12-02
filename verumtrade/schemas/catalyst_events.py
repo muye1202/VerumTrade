@@ -55,7 +55,7 @@ def _humanize_event_item(value: Any) -> str:
     if not isinstance(value, dict):
         return str(value).strip()
 
-    event_type = _str_or_none(value.get("event_type"))
+    event_type = _str_or_none(value.get("event_type") or value.get("type"))
     label = event_type.replace("_", " ").title() if event_type else None
     when = _str_or_none(
         value.get("event_time") or value.get("detected_at") or value.get("date")
@@ -63,6 +63,8 @@ def _humanize_event_item(value: Any) -> str:
     summary = _str_or_none(
         value.get("summary")
         or value.get("title")
+        or value.get("event")
+        or value.get("headline")
         or value.get("claim")
         or value.get("description")
     )
@@ -177,6 +179,7 @@ class FilingRecord:
     report_date: str | None = None
     primary_document_url: str = ""
     filing_summary: str | None = None
+    items: list[str] = field(default_factory=list)
     extracted_signals: list[str] = field(default_factory=list)
     materiality_score: float = 0.0
 
@@ -191,6 +194,7 @@ class FilingRecord:
             report_date=_str_or_none(d.get("report_date")),
             primary_document_url=str(d.get("primary_document_url") or ""),
             filing_summary=_str_or_none(d.get("filing_summary")),
+            items=_str_list(d.get("items")),
             extracted_signals=_str_list(d.get("extracted_signals")),
             materiality_score=_clamp01(d.get("materiality_score")),
         )

@@ -8,6 +8,7 @@ from verumtrade.agents.utils.agent_runtime.context_budget import (
 )
 from verumtrade.agents.utils.agent_runtime.evidence_graph import format_evidence_projection
 from verumtrade.dataflows.config import get_config
+from verumtrade.graph.plan_patch_schema import patch_target_prompt_rule
 from verumtrade.graph.debate_schema import (
     degrade_or_raise,
     evaluate_risk_response_contract,
@@ -35,6 +36,7 @@ def create_risky_debator(llm):
         fundamentals_report = state["fundamentals_report"]
 
         trader_decision = state["trader_investment_plan"]
+        patch_target_rule = patch_target_prompt_rule(state)
 
         settings = get_budget_settings()
         sections_before = {
@@ -88,6 +90,7 @@ RISK PATCH CONTRACT:
 - A PLAN_PATCH must modify one executable field: action, execution_mode, order_type, entry_price, entry_condition, stop_loss, take_profit, position_size_pct, max_loss_pct, trigger_condition, time_horizon, or invalidation_condition.
 - Every PLAN_PATCH must cite evidence IDs from the evidence projection.
 - Format PLAN_PATCH as valid JSON with patch_id, author, target_plan_version, patch_type, field, old_value, new_value, evidence_ids, reason, expected_effect, and materiality.
+{patch_target_rule}
 - Do not provide general commentary unless it is attached to a patch, rejection, or no-op rationale."""
 
         config = get_config()

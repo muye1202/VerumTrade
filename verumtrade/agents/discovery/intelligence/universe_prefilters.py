@@ -104,7 +104,8 @@ def compute_avg_daily_dollar_volume(
     metrics: Optional[Dict[str, Any]] = None,
     raw_csv: Optional[str] = None,
 ) -> Optional[float]:
-    from verumtrade.dataflows.interface import route_to_vendor
+    from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+    route_to_vendor, route_to_vendor_raw = vendor_routes()
 
     if lookback_days <= 0:
         return None
@@ -141,7 +142,7 @@ def compute_avg_daily_dollar_volume(
 
     if raw_csv is None:
         _record_metric(metrics, "vendor_calls_estimate", 1)
-        raw_csv = route_to_vendor("get_stock_data", symbol, start_date, end_date)
+        raw_csv = route_to_vendor_raw("get_stock_data", symbol, start_date, end_date)
     dollar_volumes = parse_daily_dollar_volumes(raw_csv or "")
     if len(dollar_volumes) < lookback_days:
         return None
@@ -619,7 +620,8 @@ def filter_by_recent_8k(
     max_workers: int = 4,
     failure_policy: str = "fail_open",
 ) -> List[str]:
-    from verumtrade.dataflows.interface import route_to_vendor
+    from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+    route_to_vendor, route_to_vendor_raw = vendor_routes()
     universe = _normalize_universe_symbols(symbols)
     if not universe:
         return []

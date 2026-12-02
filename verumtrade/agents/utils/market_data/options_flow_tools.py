@@ -22,6 +22,8 @@ import asyncio
 
 from langchain_core.tools import tool
 
+from verumtrade.dataflows.vendors.shared.point_in_time import point_in_time_tool
+
 logger = logging.getLogger(__name__)
 
 
@@ -163,12 +165,13 @@ def _historical_chain_unavailable(symbol: str, curr_date: str, today: datetime |
         return None
     return (
         f"Options data unavailable for {symbol} as of {curr_date}: this source only provides the "
-        f"current options chain ({today:%Y-%m-%d}), which would leak post-{curr_date} positioning "
+        f"live options chain, which would leak post-{curr_date} positioning "
         "into a historical analysis. Treat options positioning as unknown for this date."
     )
 
 
 @tool
+@point_in_time_tool
 async def get_unusual_options_activity(
     symbol: Annotated[str, "Stock ticker symbol (e.g., 'AAPL', 'NVDA')"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
@@ -347,6 +350,7 @@ This could mean:
 
 
 @tool
+@point_in_time_tool
 async def get_options_sentiment_summary(
     symbol: Annotated[str, "Stock ticker symbol"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],

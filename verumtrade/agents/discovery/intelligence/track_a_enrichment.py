@@ -209,7 +209,8 @@ class Stage1BatchEnricher:
             revisions = {}
 
         try:
-            from verumtrade.dataflows.interface import route_to_vendor
+            from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+            route_to_vendor, route_to_vendor_raw = vendor_routes()
             sentiment_data = route_to_vendor("get_news_sentiment", ticker)
             if isinstance(sentiment_data, dict):
                 finnhub_sentiment_score = float(sentiment_data.get("company_news_score", 0.0))
@@ -439,14 +440,15 @@ class Stage1BatchEnricher:
         trade_date: str,
         ohlcv_cache: Optional[Dict[str, str]] = None,
     ) -> Tuple[float, List[float]]:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         cache = ohlcv_cache if ohlcv_cache is not None else {}
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start = (end_dt - timedelta(days=120)).strftime("%Y-%m-%d")
         raw_csv = cache.get("SPY")
         if raw_csv is None:
-            raw_csv = route_to_vendor("get_stock_data", "SPY", start, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", "SPY", start, trade_date)
             cache["SPY"] = str(raw_csv or "")
         prices, _ = parse_price_volume_csv(str(raw_csv or ""))
         ret = compute_return_pct(prices, 20)
@@ -462,7 +464,8 @@ class Stage1BatchEnricher:
         spy_prices: Optional[List[float]] = None,
         ohlcv_cache: Optional[Dict[str, str]] = None,
     ) -> Dict[str, float]:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         lookback_days = int(self._settings().get("price_lookback_days", 260))
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
@@ -471,7 +474,7 @@ class Stage1BatchEnricher:
         cache = ohlcv_cache if ohlcv_cache is not None else {}
         raw_csv = cache.get(ticker)
         if raw_csv is None:
-            raw_csv = route_to_vendor("get_stock_data", ticker, start_date, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", ticker, start_date, trade_date)
             cache[ticker] = str(raw_csv or "")
         prices, volumes = parse_price_volume_csv(raw_csv)
         ohlc_rows = self._parse_ohlc_rows(raw_csv)
@@ -865,7 +868,8 @@ class Stage1BatchEnricher:
         return "neutral"
 
     def _fetch_insider_signal(self, ticker: str, trade_date: str) -> str:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         raw: Any
         try:

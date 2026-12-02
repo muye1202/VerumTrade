@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Any, Optional
 
 try:
@@ -54,9 +54,41 @@ def _now_et(now: Optional[datetime] = None) -> datetime:
         return now
 
 
-def describe_us_market_session(now: Optional[datetime] = None) -> dict[str, Any]:
+def session_close_et(day: Any) -> Optional[datetime]:
+    """16:00 US/Eastern on ``day`` (a date or YYYY-MM-DD string), or None if unparseable."""
+    if not isinstance(day, date):
+        try:
+            day = date.fromisoformat(str(day or "")[:10])
+        except ValueError:
+            return None
+    tz = get_us_eastern_tzinfo()
+    close = datetime.combine(day, time(16, 0))
+    if tz is None:
+        return close.astimezone()
+    localize = getattr(tz, "localize", None)  # pytz
+    return localize(close) if callable(localize) else close.replace(tzinfo=tz)
+
+
+def analysis_date_close_et(analysis_date: Any, now: Optional[datetime] = None) -> Optional[datetime]:
+    """The 16:00 ET close of ``analysis_date`` when it is earlier than today's ET date, else None.
+
+    A past-date run must describe the market as of its analysis date; the wall clock (e.g. a
+    pre-market session days later) is information the analysis date did not have.
+    """
+    close = session_close_et(analysis_date)
+    if close is None or close.date() >= _now_et(now).date():
+        return None
+    return close
+
+
+def describe_us_market_session(
+    now: Optional[datetime] = None, *, analysis_date: Any = None
+) -> dict[str, Any]:
     """
     Describe the current US stock market session using US/Eastern baseline windows.
+
+    With ``analysis_date`` earlier than today (a past-date run), the session is described as of
+    that date's close instead of the wall clock, and ``pinned_to_analysis_date`` is True.
 
     Baseline windows (ET, weekday-aware; does not detect US market holidays):
     - Pre-market: 04:00–09:30
@@ -66,7 +98,8 @@ def describe_us_market_session(now: Optional[datetime] = None) -> dict[str, Any]
     - Weekend: Sat/Sun
     """
     et_tz = get_us_eastern_tzinfo()
-    dt = _now_et(now)
+    pinned = analysis_date_close_et(analysis_date, now) if analysis_date else None
+    dt = pinned or _now_et(now)
     t = dt.timetz().replace(tzinfo=None)
     weekday = dt.weekday()  # 0=Mon ... 6=Sun
 
@@ -121,6 +154,12 @@ def describe_us_market_session(now: Optional[datetime] = None) -> dict[str, Any]
         out["timezone"] = _ET_TZ_NAME
         out["timezone_note"] = None
     out["holiday_note"] = "Baseline time-window logic only; does not detect US market holidays."
+    out["pinned_to_analysis_date"] = pinned is not None
+    if pinned is not None:
+        out["execution_window_note"] = (
+            "Historical run: described as of the analysis date's close, not the wall clock. "
+            "The regular market is closed at that point; any plan executes in a later session."
+        )
     return out
 
 
@@ -148,6 +187,16 @@ def format_market_session_context(desc: dict[str, Any]) -> str:
         exec_line = "Regular market is CLOSED. If executing now, the system will submit EXTENDED-HOURS orders."
         constraint_line = "EXTENDED-HOURS constraint: use LIMIT + TIME_IN_FORCE=DAY (MARKET/GTC will be rejected)."
 
+    if desc.get("pinned_to_analysis_date"):
+        return (
+            "MARKET SESSION CONTEXT (US stocks, historical run):\n"
+            f"- As of (ET): {now_iso} ({tz}) = the analysis date's close. "
+            "The real current date/time is not part of this analysis; do not cite it.\n"
+            f"- Session at that time: {label} ({window})\n"
+            f"- {exec_line}\n"
+            f"- {constraint_line}\n"
+            f"- Note: {holiday_note}{(' ' + tz_note) if tz_note else ''}\n"
+        )
     return (
         "CURRENT MARKET SESSION CONTEXT (US stocks):\n"
         f"- Now (ET): {now_iso} ({tz})\n"

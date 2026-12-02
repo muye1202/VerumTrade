@@ -33,6 +33,7 @@ from .vendors.alpha_vantage.alpha_vantage import (
 from .vendors.alpha_vantage.alpha_vantage_common import AlphaVantageRateLimitError
 from .vendors.twelve_data.twelve_data import get_indicator as get_twelve_data_indicator
 from .vendors.twelve_data.twelve_data_common import TwelveDataRateLimitError
+from .vendors.shared.redaction import redact_secrets
 import re
 
 logger = logging.getLogger(__name__)
@@ -507,31 +508,31 @@ def route_to_vendor(method: str, *args, **kwargs):
                 if vendor == "alpaca":
                     logger.debug(
                         "Alpaca market data unavailable (%s); falling back to next vendor.",
-                        e,
+                        redact_secrets(e),
                     )
                 attempt["errors"].append(
-                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": str(e)[:300]}
+                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": redact_secrets(e)[:300]}
                 )
                 continue
             except AlphaVantageRateLimitError as e:
                 if vendor == "alpha_vantage":
                     logger.warning(
                         "Alpha Vantage rate limit exceeded; falling back. details=%s",
-                        e,
+                        redact_secrets(e),
                 )
                 # Continue to next vendor for fallback
                 attempt["errors"].append(
-                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": str(e)[:300]}
+                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": redact_secrets(e)[:300]}
                 )
                 continue
             except TwelveDataRateLimitError as e:
                 if vendor == "twelve_data":
                     logger.warning(
                         "Twelve Data rate limit exceeded; falling back. details=%s",
-                        e,
+                        redact_secrets(e),
                     )
                 attempt["errors"].append(
-                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": str(e)[:300]}
+                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": redact_secrets(e)[:300]}
                 )
                 continue
             except Exception as e:
@@ -540,10 +541,10 @@ def route_to_vendor(method: str, *args, **kwargs):
                     "%s from vendor '%s' failed: %s",
                     impl_func.__name__,
                     vendor_name,
-                    e,
+                    redact_secrets(e),
                 )
                 attempt["errors"].append(
-                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": str(e)[:300]}
+                    {"implementation": impl_func.__name__, "type": type(e).__name__, "message": redact_secrets(e)[:300]}
                 )
                 continue
 
@@ -630,6 +631,9 @@ def route_to_vendor(method: str, *args, **kwargs):
         # Convert all results to strings and concatenate
         merged = '\n'.join(str(result) for result in results)
         final_result = _compact_tool_output(method, merged)
+    if isinstance(final_result, str):
+        # Vendor text can quote a request URL; never pass an API key on to a prompt or a log.
+        final_result = redact_secrets(final_result, full_patterns=False)
 
     _append_vendor_telemetry(
         {

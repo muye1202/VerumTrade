@@ -11,7 +11,34 @@ from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 from dotenv import load_dotenv
 
+from verumtrade.dataflows.vendors.shared.point_in_time import decision_cutoff_utc
+from verumtrade.dataflows.vendors.shared.redaction import redact_secrets, redacted_exception
+
 load_dotenv()
+
+
+def _article_epoch(article: Dict[str, Any]) -> Optional[float]:
+    try:
+        value = float(article.get("datetime") or 0)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _visible_articles(articles: List[Dict[str, Any]], curr_date: str, look_back_days: int) -> List[Dict[str, Any]]:
+    """Keep articles published inside [cutoff - look_back_days, cutoff] for ``curr_date``.
+
+    Finnhub's general feed is "latest news", not a dated archive, so without this
+    a run for an earlier date would read headlines from after its decision point.
+    """
+    cutoff = decision_cutoff_utc(curr_date or None).timestamp()
+    start = cutoff - max(int(look_back_days or 0), 0) * 86400
+    kept = []
+    for article in articles or []:
+        ts = _article_epoch(article)
+        if ts is not None and start <= ts <= cutoff:
+            kept.append(article)
+    return kept
 
 def _client() -> finnhub.Client:
     key = os.environ.get("FINNHUB_API_KEY", "")
@@ -32,12 +59,16 @@ def _call_with_retry(func, *args, **kwargs):
     import requests
 
     try:
-        return func(*args, **kwargs)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-        if str(exc).startswith("BACKTEST_"):
-            raise  # a backtest replay refusal is final, not a dropped connection
-        time.sleep(1.5)
-        return func(*args, **kwargs)
+        try:
+            return func(*args, **kwargs)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+            if str(exc).startswith("BACKTEST_"):
+                raise  # a backtest replay refusal is final, not a dropped connection
+            time.sleep(1.5)
+            return func(*args, **kwargs)
+    except requests.exceptions.RequestException as exc:
+        # The finnhub client sends the key as ?token=...; requests errors quote that URL.
+        raise redacted_exception(exc) from None
 
 
 def get_company_news_finnhub(
@@ -57,8 +88,11 @@ def get_company_news_finnhub(
         articles = _call_with_retry(client.company_news, ticker, _from=start_date, to=end_date)
     except Exception as e:
         # Raise so the router falls back; an error string would pass as news.
-        raise RuntimeError(f"Error fetching {ticker} news from Finnhub: {str(e)[:200]}") from e
+        raise RuntimeError(f"Error fetching {ticker} news from Finnhub: {redact_secrets(e)[:200]}") from e
 
+    # Same-day articles published after the decision cutoff were not yet known on end_date.
+    cutoff = decision_cutoff_utc(end_date or None).timestamp()
+    articles = [a for a in (articles or []) if (_article_epoch(a) or 0) <= cutoff]
     if not articles:
         return ""
 
@@ -95,9 +129,11 @@ def get_global_news_finnhub(
         client = _client()
         articles = _call_with_retry(client.general_news, category)
     except Exception as e:
-        raise RuntimeError(f"Error fetching global news from Finnhub: {str(e)[:200]}") from e
+        raise RuntimeError(f"Error fetching global news from Finnhub: {redact_secrets(e)[:200]}") from e
 
+    articles = _visible_articles(articles, curr_date, look_back_days)
     if not articles:
+        # Empty (not an error string) so the router can try the next global-news vendor.
         return ""
 
     lines = ["## Global Market News:\n"]
@@ -119,20 +155,29 @@ def get_global_news_finnhub(
     return "\n".join(lines)
 
 
-def get_news_sentiment_finnhub(ticker: str) -> Dict[str, Any]:
+def get_news_sentiment_finnhub(ticker: str, curr_date: str = "", look_back_days: int = 7) -> Dict[str, Any]:
     """
     Get pre-computed sentiment for a ticker.
 
     Returns structured data — NO LLM needed to score sentiment.
     The news_analyst and social_media_analyst can consume this directly.
+    Finnhub only serves the current snapshot, so a past ``curr_date`` is refused
+    (the router then falls back) rather than answered with today's numbers.
     """
+    del look_back_days  # snapshot endpoint: no window parameter
+    if curr_date:
+        cutoff = decision_cutoff_utc(curr_date)
+        if (datetime.now(cutoff.tzinfo) - cutoff) > timedelta(days=1):
+            raise RuntimeError(
+                f"Finnhub news sentiment is a current snapshot; not valid for {curr_date}"
+            )
     try:
         client = _client()
         data = client.news_sentiment(ticker)
     except Exception as exc:
         # Raise (not an error dict) so the router falls back to the next sentiment vendor.
         # Finnhub's news-sentiment endpoint is premium: free keys get HTTP 403 here.
-        raise RuntimeError(f"Finnhub news sentiment unavailable for {ticker}: {str(exc)[:160]}") from exc
+        raise RuntimeError(f"Finnhub news sentiment unavailable for {ticker}: {redact_secrets(exc)[:160]}") from exc
     if not data:
         raise RuntimeError(f"Finnhub returned no news sentiment for {ticker}")
 

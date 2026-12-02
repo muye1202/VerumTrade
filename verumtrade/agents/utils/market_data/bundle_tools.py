@@ -36,6 +36,7 @@ from verumtrade.agents.utils.market_data.short_interest_tools import (
 )
 from verumtrade.agents.utils.market_data.technical_indicators_tools import get_indicators
 from verumtrade.research.envelope import MODEL_SYNTHESIS_MARKER, is_model_synthesis
+from verumtrade.dataflows.vendors.sec_edgar.sec_edgar_vendor import ITEM_LABELS as SEC_ITEM_LABELS, parse_8k_items
 from verumtrade.agents.utils.market_data.vwap_tools import (
     get_intraday_vwap_position,
     get_multi_day_vwap_context,
@@ -77,7 +78,48 @@ _COMMON_FALSE_TICKERS = {
     "USA",
     "USD",
     "VWAP",
+    # News-wire and tech acronyms that read as tickers in headlines ("NEW YORK (AP)", "GPU memory").
+    "AP",
+    "AWS",
+    "BBC",
+    "CNBC",
+    "CPU",
+    "DOJ",
+    "DRAM",
+    "EPA",
+    "ET",
+    "EU",
+    "EV",
+    "FTC",
+    "FY",
+    "GPU",
+    "HBM",
+    "LLM",
+    "NAND",
+    "NATO",
+    "NEW",
+    "NYT",
+    "OPEC",
+    "PM",
+    "QOQ",
+    "SSD",
+    "TTM",
+    "UK",
+    "US",
+    "WSJ",
+    "YOY",
+    "YORK",
 }
+
+# Event sources that carry vendor news in "### headline / *source | time*" blocks.
+_NEWS_EVENT_SOURCES = {
+    "company_news_window",
+    "company_news_raw",
+    "global_news",
+}
+# A news item naming the target in its headline stays accepted alongside up to this many other
+# tickers (peer read-through); more than that is a market list ("most active", "top movers").
+_MAX_PEERS_IN_TARGET_HEADLINE = 2
 
 _TARGET_SCOPED_EVENT_SOURCES = {
     "insider_transactions",
@@ -218,8 +260,12 @@ def _source_quality_from_event_diagnostics(
         dropped_total += dropped_count
 
         quality = dict(source_quality.get(section) or {})
+        duplicate_count = int(diag.get("duplicate_event_count") or 0)
         if quality.get("status") != "missing":
-            if candidate_count == 0:
+            if candidate_count == 0 and duplicate_count:
+                quality["status"] = "ok"
+                quality["issue"] = "Same articles as another news section; counted there."
+            elif candidate_count == 0:
                 quality["status"] = "sparse"
                 quality["issue"] = quality.get("issue") or "No usable target-relevant catalyst events extracted."
             elif contamination_score >= 0.50:
@@ -240,6 +286,8 @@ def _source_quality_from_event_diagnostics(
                 "contamination_score": contamination_score,
             }
         )
+        if duplicate_count:
+            quality["duplicate_events"] = duplicate_count
         source_quality[section] = quality
 
     missing_count = sum(1 for item in source_quality.values() if item.get("status") == "missing")
@@ -334,20 +382,52 @@ def resolve_company_aliases(
     """Resolve stable target aliases from existing fundamentals metadata first."""
     symbol = str(ticker or "").strip().upper()
     company_name = _company_name_from_fundamentals(fundamentals_raw)
+    source = "fundamentals_company_overview" if company_name else "ticker_fallback"
+    confidence = 0.9 if company_name else 0.35
+    if not company_name and symbol:
+        # Alpha Vantage OVERVIEW is premium-only now and answers with a notice, not a name.
+        # Without a name, "SanDisk ..." headlines never matched "SNDK" and every article dropped.
+        sec_name = _sec_company_name(symbol)
+        if sec_name:
+            company_name, source, confidence = sec_name, "sec_company_tickers", 0.8
     aliases = [symbol]
     if symbol:
         aliases.append(f"NASDAQ:{symbol}")
         aliases.append(f"NYSE:{symbol}")
     aliases.extend(_company_common_aliases(company_name))
+    if company_name:
+        aliases.append(_short_company_name(company_name))
     return {
         "ticker": symbol,
         "company_name": company_name,
-        "aliases": _dedupe_preserve_order(aliases),
+        "aliases": _dedupe_preserve_order([alias for alias in aliases if alias]),
         "negative_aliases": [],
-        "source": "fundamentals_company_overview" if company_name else "ticker_fallback",
-        "confidence": 0.9 if company_name else 0.35,
+        "source": source,
+        "confidence": confidence,
         "as_of": curr_date,
     }
+
+
+def _sec_company_name(symbol: str) -> str | None:
+    """Issuer name from SEC's ticker map (legal suffixes removed); None when unknown or offline."""
+    try:
+        from verumtrade.dataflows.vendors.shared.company_names import company_search_name
+
+        name = str(company_search_name(symbol) or "").strip()
+    except Exception:
+        return None
+    return name if name and name.upper() != symbol.upper() else None
+
+
+def _short_company_name(name: str) -> str:
+    try:
+        from verumtrade.dataflows.vendors.shared.company_names import short_name
+
+        short = short_name(name)
+    except Exception:
+        return ""
+    # A single short word ("Arm", "Box") matches too much ordinary text to be an alias.
+    return short if short != name and len(short) >= 4 else ""
 
 
 def extract_mentioned_tickers(text: str) -> list[str]:
@@ -480,6 +560,61 @@ def _event_from_line(
     }
 
 
+_NEWS_HEADING_RE = re.compile(r"^#{3,}\s+(.*\S)\s*$")
+_NEWS_DATELINE_RE = re.compile(r"^\*[^*]+\*$")
+_URL_RE = re.compile(r"^https?://\S+$", re.I)
+
+
+def _news_items_from_text(text: Any) -> list[dict[str, Any]]:
+    """Group vendor news markdown into items: ``### headline``, ``*source | time*``, summary, url.
+
+    Every news vendor (Finnhub, GDELT, SEC, Alpha Vantage) renders one block per article this
+    way. Reading them line by line split a headline from its own summary and dateline, so the
+    dateline (digits, leading ``*``) was picked as "evidence" and the headline was lost.
+    """
+    items: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for raw_line in str(text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        heading = _NEWS_HEADING_RE.match(line)
+        if heading:
+            if current:
+                items.append(current)
+            current = {"headline": heading.group(1).strip(), "source": "", "when": "", "summary": "", "url": None}
+            continue
+        if current is None or not line:
+            continue
+        if not current["source"] and not current["summary"] and _NEWS_DATELINE_RE.match(line):
+            parts = [part.strip() for part in line.strip("*").split("|")]
+            current["source"] = parts[0]
+            current["when"] = parts[1] if len(parts) > 1 else ""
+            continue
+        if _URL_RE.match(line):
+            current["url"] = current["url"] or line
+            continue
+        if line.lower().startswith("related tickers:"):
+            continue
+        current["summary"] = f"{current['summary']} {line}".strip()
+    if current:
+        items.append(current)
+    for item in items:
+        headline, summary = item["headline"], item["summary"]
+        # Google-News-sourced rows repeat the headline as the summary ("<headline>  Reuters").
+        if summary and (summary.startswith(headline) or headline.startswith(summary)):
+            item["summary"] = ""
+    return [item for item in items if item["headline"]]
+
+
+def _news_item_text(item: dict[str, Any], *, limit: int = 320) -> str:
+    text = item["headline"].rstrip(".")
+    if item.get("summary"):
+        text = f"{text}. {item['summary']}"
+    tail = ", ".join(part for part in (item.get("source"), item.get("when")) if part)
+    if tail:
+        text = f"{text} ({tail})"
+    return text[:limit]
+
+
 def _looks_like_noise_line(line: str) -> bool:
     text = str(line or "").strip()
     lower = text.lower()
@@ -541,6 +676,20 @@ def _events_from_text(
     quarantined: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     target_aliases = _dedupe_preserve_order([str(ticker or "").upper(), *(aliases or [])])
+    news_items = _news_items_from_text(text) if source in _NEWS_EVENT_SOURCES else []
+    if news_items:
+        _events_from_news_items(
+            news_items,
+            ticker=ticker,
+            source=source,
+            as_of=as_of,
+            limit=limit,
+            aliases=target_aliases,
+            accepted=accepted,
+            quarantined=quarantined,
+            dropped=dropped,
+        )
+        lines = []
     for line in lines:
         lower = line.lower()
         if len(line) < 18:
@@ -634,6 +783,12 @@ def _filings_from_raw(raw: Any, as_of: str) -> list[dict[str, Any]]:
     for idx, item in enumerate([x for x in candidates if isinstance(x, dict)][:10], 1):
         form = str(item.get("form_type") or item.get("form") or item.get("type") or "").upper()
         url = item.get("primary_document_url") or item.get("url") or item.get("link") or ""
+        summary = str(item.get("filing_summary") or item.get("summary") or item.get("description") or "")
+        items = (
+            parse_8k_items(item.get("items"), summary, item.get("title"))
+            if form.startswith("8-K")
+            else []
+        )
         filings.append(
             {
                 "accession_number": str(item.get("accession_number") or item.get("accessionNo") or f"filing_{idx:03d}"),
@@ -642,8 +797,9 @@ def _filings_from_raw(raw: Any, as_of: str) -> list[dict[str, Any]]:
                 "filing_date": str(item.get("filing_date") or item.get("date") or as_of),
                 "report_date": item.get("report_date"),
                 "primary_document_url": str(url or ""),
-                "filing_summary": str(item.get("filing_summary") or item.get("summary") or item.get("description") or ""),
-                "extracted_signals": [],
+                "filing_summary": _filing_summary_with_items(summary, form, items),
+                "items": items,
+                "extracted_signals": [_item_signal(code) for code in items],
                 "materiality_score": 0.75 if form in {"8-K", "10-Q", "10-K", "S-3", "424B"} else 0.5,
             }
         )
@@ -656,6 +812,7 @@ def _filings_from_raw(raw: Any, as_of: str) -> list[dict[str, Any]]:
             continue
         match = re.search(r"\b(10-K|10-Q|8-K|S-1|S-3|424B|DEF 14A|13D|13G|Form 4|6-K|20-F)\b", line, re.I)
         form = match.group(1).upper() if match else "SEC"
+        items = parse_8k_items(None, line) if form == "8-K" else []
         out.append(
             {
                 "accession_number": f"text_filing_{idx:03d}",
@@ -665,11 +822,28 @@ def _filings_from_raw(raw: Any, as_of: str) -> list[dict[str, Any]]:
                 "report_date": None,
                 "primary_document_url": "",
                 "filing_summary": line[:500],
-                "extracted_signals": [],
+                "items": items,
+                "extracted_signals": [_item_signal(code) for code in items],
                 "materiality_score": 0.75 if form in {"8-K", "10-Q", "10-K", "S-3", "424B"} else 0.5,
             }
         )
     return out
+
+
+def _item_signal(code: str) -> str:
+    label = SEC_ITEM_LABELS.get(code)
+    return f"8-K Item {code}" + (f": {label}" if label else "")
+
+
+def _filing_summary_with_items(summary: str, form: str, items: list[str]) -> str:
+    """Lead an 8-K summary with its Item numbers, so a bare "8-K" description still says what was filed."""
+    if not items:
+        return summary
+    listed = "; ".join(f"{code} {SEC_ITEM_LABELS[code]}" if code in SEC_ITEM_LABELS else code for code in items)
+    rest = summary.strip()
+    if rest.upper() in {"", form.upper(), "8-K", "FORM 8-K"}:
+        return f"Items {listed}"
+    return f"Items {listed}. {rest}"
 
 
 def _filing_materiality(form_type: Any) -> float:
@@ -707,7 +881,8 @@ def _filing_event_from_record(
         "event_time": filing.get("filing_date"),
         "detected_at": as_of,
         "source": "recent_sec_filings",
-        "title": f"{form or 'SEC filing'} filed",
+        "title": f"{form or 'SEC filing'} filed"
+        + (f" (Items {', '.join(filing['items'])})" if filing.get("items") else ""),
         "summary": filing.get("filing_summary") or "",
         "url": filing.get("primary_document_url") or None,
         "materiality_score": materiality,
@@ -933,6 +1108,31 @@ def _missing_summary(section: str, value: str) -> str | None:
     return None
 
 
+_NEWS_FACTS_PER_SECTION = 6
+
+
+def _select_news_facts(items: list[dict[str, Any]], aliases: list[str], seen: set[str]) -> list[str]:
+    """Up to six articles per section, each headline once per bundle, ordered: about the target
+    (named in the headline, at most two other tickers), then mentioning it, then the rest."""
+    fresh = []
+    for idx, item in enumerate(items):
+        key = re.sub(r"[^a-z0-9]+", " ", item["headline"].lower()).strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        full = f"{item['headline']} {item.get('summary') or ''}"
+        others = [t for t in extract_mentioned_tickers(full) if t not in {a.upper() for a in aliases}]
+        if _alias_matches(item["headline"], aliases) and len(others) <= _MAX_PEERS_IN_TARGET_HEADLINE:
+            rank = 0
+        elif _alias_matches(full, aliases):
+            rank = 1
+        else:
+            rank = 2
+        fresh.append((rank, idx, _news_item_text(item, limit=300)))
+    fresh.sort(key=lambda row: (row[0], row[1]))
+    return [text for _, _, text in fresh[:_NEWS_FACTS_PER_SECTION]]
+
+
 def format_evidence_bundle(
     bundle_name: str,
     symbol: str,
@@ -940,9 +1140,15 @@ def format_evidence_bundle(
     results: Dict[str, Any],
     *,
     max_chars: int = 6000,
+    aliases: list[str] | None = None,
 ) -> str:
-    """Return a compact JSON evidence packet instead of raw concatenated tool output."""
+    """Return a compact JSON evidence packet instead of raw concatenated tool output.
+
+    News sections (``### headline`` blocks) become one fact per article, articles naming the
+    target first; ``aliases`` are the target's names for that ordering.
+    """
     domain = _bundle_domain(bundle_name)
+    seen_headlines: set[str] = set()
     facts: list[dict[str, Any]] = []
     missing_data: list[dict[str, str]] = []
     source_quality: list[dict[str, Any]] = []
@@ -962,21 +1168,25 @@ def format_evidence_bundle(
             }
         )
 
-        lines = [
-            re.sub(r"\s+", " ", line).strip()
-            for line in text.splitlines()
-            if MODEL_SYNTHESIS_MARKER not in line
-        ]
-        scored = [
-            (_score_bundle_line(line), idx, line)
-            for idx, line in enumerate(lines)
-            if line and not line.startswith("##")
-        ]
-        selected = [
-            line
-            for score, _, line in sorted(scored, key=lambda item: (-item[0], item[1]))
-            if score > 0
-        ][:4]
+        news_items = _news_items_from_text(text) if not synthesis else []
+        if news_items:
+            selected = _select_news_facts(news_items, aliases or [symbol], seen_headlines)
+        else:
+            lines = [
+                re.sub(r"\s+", " ", line).strip()
+                for line in text.splitlines()
+                if MODEL_SYNTHESIS_MARKER not in line
+            ]
+            scored = [
+                (_score_bundle_line(line), idx, line)
+                for idx, line in enumerate(lines)
+                if line and not line.startswith("##")
+            ]
+            selected = [
+                line
+                for score, _, line in sorted(scored, key=lambda item: (-item[0], item[1]))
+                if score > 0
+            ][:4]
         for line in selected:
             section_counts[section] = section_counts.get(section, 0) + 1
             fact_text = line[:320]
@@ -1190,7 +1400,85 @@ async def get_news_data_bundle(
         ),
     }
     results = {key: await task for key, task in tasks.items()}
-    return format_evidence_bundle("News Data Bundle", ticker, curr_date, results)
+    identity = await asyncio.to_thread(resolve_company_aliases, ticker, curr_date)
+    return format_evidence_bundle(
+        "News Data Bundle",
+        ticker,
+        curr_date,
+        results,
+        max_chars=9000,
+        aliases=list(identity.get("aliases") or [ticker]),
+    )
+
+
+def _events_from_news_items(
+    items: list[dict[str, Any]],
+    *,
+    ticker: str,
+    source: str,
+    as_of: str,
+    limit: int,
+    aliases: list[str],
+    accepted: list[dict[str, Any]],
+    quarantined: list[dict[str, Any]],
+    dropped: list[dict[str, Any]],
+) -> None:
+    """Score whole articles (headline + summary) for target relevance.
+
+    No catalyst-keyword prefilter: the article is the event. Articles that name neither the
+    target nor another ticker (general market wraps in a ticker-scoped feed) are skipped, not
+    counted as contamination; only articles about other companies count against the source.
+    """
+    target = str(ticker or "").strip().upper()
+    for item in items:
+        if len(accepted) >= limit:
+            break
+        headline = item["headline"]
+        if _looks_like_noise_line(headline):
+            continue
+        body = _news_item_text(item)
+        relevance = score_event_relevance(
+            text=f"{headline}. {item.get('summary') or ''}",
+            ticker=ticker,
+            aliases=aliases,
+            source=item.get("source") or source,
+            vendor_ticker=ticker,
+        )
+        target_found = bool(relevance.get("matched_aliases")) or target in relevance.get("mentioned_tickers", [])
+        others = [t for t in relevance.get("mentioned_tickers", []) if t != target]
+        if not target_found and not others:
+            continue
+        if relevance["decision"] != "accept" and target_found:
+            headline_names_target = bool(_alias_matches(headline, aliases))
+            if headline_names_target and len(others) <= _MAX_PEERS_IN_TARGET_HEADLINE:
+                relevance = {
+                    **relevance,
+                    "relevance_score": max(float(relevance.get("relevance_score") or 0.0), 0.65),
+                    "decision": "accept",
+                    "quarantine_reason": None,
+                }
+        event = _event_from_line(
+            ticker=ticker,
+            source=source,
+            line=body,
+            event_type=_classify_event_type(body, source),
+            as_of=as_of,
+            idx=len(accepted) + len(quarantined) + len(dropped) + 1,
+            materiality_score=0.45,
+            relevance=relevance,
+        )
+        event["title"] = headline[:220]
+        event["summary"] = body[:500]
+        event["url"] = item.get("url")
+        event["event_time"] = item.get("when") or None
+        if relevance["decision"] == "accept":
+            accepted.append(event)
+        elif relevance["decision"] == "quarantine":
+            if not event.get("quarantine_reason"):
+                event["quarantine_reason"] = "target relevance below accept threshold"
+            quarantined.append(event)
+        else:
+            dropped.append(event)
 
 
 @tool
@@ -1264,6 +1552,20 @@ async def get_catalyst_event_bundle(
             aliases=aliases,
             include_diagnostics=True,
         )
+        if source in _NEWS_EVENT_SOURCES:
+            seen_titles = {
+                str(e.get("title") or "").lower()
+                for name in _NEWS_EVENT_SOURCES
+                for bucket in (event_diagnostics.get(name) or {}).values()
+                for e in bucket
+            }
+            before = len(accepted) + len(quarantined) + len(dropped)
+            accepted = [e for e in accepted if str(e.get("title") or "").lower() not in seen_titles]
+            quarantined = [e for e in quarantined if str(e.get("title") or "").lower() not in seen_titles]
+            dropped = [e for e in dropped if str(e.get("title") or "").lower() not in seen_titles]
+            duplicates = before - (len(accepted) + len(quarantined) + len(dropped))
+        else:
+            duplicates = 0
         recent_events.extend(accepted)
         quarantined_events.extend(quarantined)
         event_diagnostics[source] = {
@@ -1271,6 +1573,8 @@ async def get_catalyst_event_bundle(
             "quarantined_events": quarantined,
             "dropped_events": dropped,
         }
+        if duplicates:
+            event_diagnostics[source]["duplicate_event_count"] = duplicates
     filings = _filings_from_raw(results["recent_sec_filings"], curr_date)
     for idx, filing in enumerate(filings[:5], 1):
         recent_events.append(_filing_event_from_record(filing, ticker=ticker, as_of=curr_date, idx=idx))

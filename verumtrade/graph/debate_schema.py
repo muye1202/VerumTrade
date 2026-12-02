@@ -736,6 +736,14 @@ def _issue_for_evidence(evidence_ids: list[str], active_issues: list[dict[str, A
     return ""
 
 
+def evidence_aliases_from_state(
+    state: dict[str, Any],
+    ledger: list[dict[str, Any]] | None,
+) -> dict[str, list[str]]:
+    """Map from IDs the debate cites (source refs, graph fact and inference IDs) to ledger IDs."""
+    return _evidence_aliases_from_state(state or {}, [item for item in ledger or [] if isinstance(item, dict)])
+
+
 def _evidence_aliases_from_state(
     state: dict[str, Any],
     ledger: list[dict[str, Any]],

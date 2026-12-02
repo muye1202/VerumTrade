@@ -41,6 +41,7 @@ from verumtrade.research.revision import get_thesis_store, persist_thesis_run, t
 logger = logging.getLogger(__name__)
 from verumtrade.graph.reasoning_trace import build_agent_reasoning_trace
 from verumtrade.graph.plan_mechanics import apply_to_final_state as apply_plan_mechanics
+from verumtrade.graph.risk_overlay import apply_risk_overlay
 from verumtrade.dataflows.config import set_config
 from verumtrade.graph.provider_settings import azure_foundry_reasoning_mode, resolve_llm_endpoint
 
@@ -988,6 +989,8 @@ class VerumtradeGraph:
         )
         # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
         structured = apply_plan_mechanics(structured, final_state, self.config)
+        # Event-risk size cap and stop-vs-ATR flag (deterministic, idempotent).
+        structured = apply_risk_overlay(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = err or ""
         trader_plan = final_state.get("trader_plan_v1")
@@ -1018,6 +1021,7 @@ class VerumtradeGraph:
             "mode_overridden": mode_overridden,
             "override_reason": override_reason,
             "abort_reason": "",
+            "risk_overlay": (structured or {}).get("risk_overlay") if isinstance(structured, dict) else None,
         }
         final_state["decision_trace"] = build_decision_trace(
             final_state,
@@ -1099,6 +1103,8 @@ class VerumtradeGraph:
 
         # Deterministic entry/exit mechanics (no-op unless execution.plan_mechanics is "compiled").
         structured = apply_plan_mechanics(structured, final_state, self.config)
+        # Event-risk size cap and stop-vs-ATR flag (deterministic, idempotent).
+        structured = apply_risk_overlay(structured, final_state, self.config)
         final_state["final_trade_decision_structured"] = structured
         final_state["final_trade_decision_validation_error"] = validation_error or ""
         trader_plan = final_state.get("trader_plan_v1")
@@ -1124,6 +1130,7 @@ class VerumtradeGraph:
             {
                 "validation_ok": isinstance(structured, dict) and not bool(validation_error),
                 "violations": [],
+                "risk_overlay": (structured or {}).get("risk_overlay") if isinstance(structured, dict) else None,
                 "mode_selected_by": "risk_judge",
                 "trader_selected_execution_intent": self._extract_trader_intent_from_state(final_state),
                 "final_execution_intent": (
@@ -1448,7 +1455,9 @@ class VerumtradeGraph:
             # Note: fetch_portfolio_context is currently sync. 
             # If it becomes async, await it. For now, wrap in thread if blocking?
             # It's likely fast or blocking. Let's assume it's fine or wrap it.
-            portfolio_context = await asyncio.to_thread(fetch_portfolio_context, company_name)
+            portfolio_context = await asyncio.to_thread(
+                fetch_portfolio_context, company_name, as_of_date=str(trade_date)
+            )
 
         # Build the cross-asset/regime/positioning context bus once per run, off-thread so the
         # snapshot's vendor calls do not block the event loop. Degrades to {} when unavailable.

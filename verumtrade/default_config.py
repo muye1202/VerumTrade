@@ -222,6 +222,15 @@ DEFAULT_CONFIG = {
         "exit": {"take_profit_fraction": 0.0, "trail_atr_mult": None, "max_hold_sessions": None},
     },
 
+    # Deterministic overlay on the risk judge's final decision (verumtrade/graph/risk_overlay.py):
+    # HIGH/CRITICAL event risk caps a new long's size (and never above the trader's proposal);
+    # a stop less than min_stop_atr ATRs below entry is flagged as inside daily noise.
+    "risk_overlay": {
+        "enabled": _env_flag("VERUMTRADE_RISK_OVERLAY_ENABLED", True),
+        "high_event_risk_max_position_size_pct": 0.02,
+        "min_stop_atr": 1.0,
+    },
+
     # Discovery pipeline controls
     "discovery": {
         # off: deterministic-only policy; cached_only: read cache but never invoke LLM;

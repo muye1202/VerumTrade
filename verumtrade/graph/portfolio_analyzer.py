@@ -340,7 +340,7 @@ class PortfolioAnalyzer:
 
             try:
                 # Run full analysis with portfolio context and streaming for UI updates
-                portfolio_ctx = fetch_portfolio_context(ticker)
+                portfolio_ctx = fetch_portfolio_context(ticker, as_of_date=self.analysis_date)
                 final_state, decision = self._analyze_single_position_with_streaming(
                     ticker, portfolio_ctx, on_stock_chunk
                 )

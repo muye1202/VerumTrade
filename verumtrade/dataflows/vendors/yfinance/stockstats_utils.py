@@ -45,7 +45,8 @@ class StockstatsUtils:
             # Get config and ensure cache directory exists
             os.makedirs(config["data_cache_dir"], exist_ok=True)
 
-            configured_cache_prefix = "YFin" if vendor != "alpaca" else "Alpaca"
+            # "AlpacaSplitAdj": older "Alpaca" cache files hold raw (unadjusted) bars; never reuse them.
+            configured_cache_prefix = "YFin" if vendor != "alpaca" else "AlpacaSplitAdj"
             data_file = os.path.join(
                 config["data_cache_dir"],
                 f"{symbol}-{configured_cache_prefix}-data-{start_date}-{end_date}.csv",

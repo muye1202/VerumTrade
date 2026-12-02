@@ -1,6 +1,8 @@
 import os
 import requests
 
+from verumtrade.dataflows.vendors.shared.redaction import redact_secrets, redacted_exception
+
 API_BASE_URL = "https://api.twelvedata.com"
 
 
@@ -22,8 +24,12 @@ def _make_api_request(endpoint: str, params: dict) -> dict:
     api_params["apikey"] = get_api_key()
 
     url = f"{API_BASE_URL}/{endpoint.lstrip('/')}"
-    response = requests.get(url, params=api_params, timeout=30)
-    response.raise_for_status()
+    try:
+        response = requests.get(url, params=api_params, timeout=30)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        # The message carries the request URL with apikey=...; mask it and drop the chained original.
+        raise redacted_exception(exc) from None
 
     try:
         payload = response.json()
@@ -39,7 +45,7 @@ def _make_api_request(endpoint: str, params: dict) -> dict:
 
     if payload.get("status") == "error":
         code = str(payload.get("code", ""))
-        message = str(payload.get("message", "Unknown error"))
+        message = redact_secrets(payload.get("message", "Unknown error"))
         if code == "429":
             raise TwelveDataRateLimitError(
                 f"Twelve Data rate limit exceeded: {message}"

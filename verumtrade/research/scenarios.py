@@ -208,13 +208,21 @@ def compute_planning_levels(
         "reference_price": reference_price,
         "target_price": results["target"],
         "invalidation_price": results["invalidation"],
+        "level_side": level_side(reference_price, results["target"], results["invalidation"]),
         "reward_risk": None,
         "calculations": calculations,
         "missing": problems,
         "sensitivity": {},
     }
     target, stop = results["target"], results["invalidation"]
-    if reference_price and target is not None and stop is not None:
+    if out["level_side"] == "bearish":
+        # A bear thesis: the target is the downside level and the invalidation is the level above
+        # price that proves the bear case wrong. Neither is a long stop or long target.
+        problems.append(
+            "planning levels are bearish (target below, invalidation above the reference price); "
+            "they are not long stop/target levels"
+        )
+    elif reference_price and target is not None and stop is not None:
         entry = operand("entry", reference_price, source="market_snapshot", ref=reference_ref, unit="price")
         rr = reward_risk(
             "reward_risk",
@@ -242,6 +250,26 @@ def compute_planning_levels(
                 ),
             }
     return out
+
+
+def level_side(reference_price: Any, target: Any, invalidation: Any) -> str | None:
+    """Which position a (target, invalidation) pair describes relative to the reference price.
+
+    "long": invalidation < reference < target. "bearish": target < reference < invalidation
+    (a bear/avoid thesis). "inconsistent": anything else with all three present. None when a
+    value is missing.
+    """
+    try:
+        ref, tgt, inv = float(reference_price), float(target), float(invalidation)
+    except (TypeError, ValueError):
+        return None
+    if ref <= 0:
+        return None
+    if inv < ref < tgt:
+        return "long"
+    if tgt < ref < inv:
+        return "bearish"
+    return "inconsistent"
 
 
 def value_supported_by_evidence(value: Any, evidence: dict[str, Any], tolerance: float = 0.005) -> bool:
@@ -295,12 +323,33 @@ def scenario_analysis_from_thesis(thesis: dict[str, Any], levels: dict[str, Any]
     missing = list(levels.get("missing") or [])
     if levels.get("reference_price") is None:
         missing.append("reference_price")
+    # The compiler reads bull_case.target_price as a long take-profit and bear_case.invalidation_price
+    # as a long stop. Only a long-shaped level pair may fill them; a bear thesis's levels are
+    # published separately under their own names so nobody copies them into a long plan.
+    side = levels.get("level_side") or level_side(
+        levels.get("reference_price"), levels.get("target_price"), levels.get("invalidation_price")
+    )
+    long_target = levels.get("target_price")
+    long_stop = levels.get("invalidation_price")
+    bearish_levels: dict[str, Any] = {}
+    if side in {"bearish", "inconsistent"}:
+        if side == "bearish":
+            bearish_levels = {
+                "downside_target": long_target,
+                "bear_thesis_invalidation": long_stop,
+                "note": (
+                    "Bear-thesis levels: a close above bear_thesis_invalidation proves the bear case wrong "
+                    "(a possible long trigger, never a long stop); downside_target is not a long take-profit."
+                ),
+            }
+        long_target = long_stop = rr = None
+        missing.append(f"long stop/target: thesis planning levels are {side}, not long-shaped")
     numeric = probability(scenarios) is not None
     return {
         "bull_case": {
             "path": "; ".join(str(s.get("event_outcome")) for s in favorable) or "No favorable scenario stated.",
             "probability": probability(favorable),
-            "target_price": levels.get("target_price"),
+            "target_price": long_target,
             "evidence": evidence(favorable),
         },
         "base_case": {
@@ -312,14 +361,16 @@ def scenario_analysis_from_thesis(thesis: dict[str, Any], levels: dict[str, Any]
         "bear_case": {
             "path": "; ".join(str(s.get("event_outcome")) for s in adverse) or "No adverse scenario stated.",
             "probability": probability(adverse),
-            "invalidation_price": levels.get("invalidation_price"),
+            "invalidation_price": long_stop,
             "evidence": evidence(adverse),
         },
         "dominant_risk": str((thesis.get("strongest_alternative") or {}).get("explanation") or ""),
         "asymmetric_payoff": bool(rr is not None and rr >= ASYMMETRY_THRESHOLD),
         "risk_reward_estimate": rr,
-        "status": "complete" if levels.get("target_price") is not None and levels.get("invalidation_price") is not None else "incomplete",
+        "status": "complete" if long_target is not None and long_stop is not None else "incomplete",
         "missing_inputs": list(dict.fromkeys(missing)),
+        "level_side": side,
+        "bearish_levels": bearish_levels,
         "probability_basis": "subjective" if numeric else "not_estimated",
         "price_level_basis": "thesis_planning_levels",
         "scenarios": scenarios,

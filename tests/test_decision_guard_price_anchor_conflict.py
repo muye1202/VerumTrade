@@ -151,8 +151,12 @@ def test_genuine_price_mismatch_still_raises_conflict(report, hint):
 
 def test_genuine_mismatch_against_verified_close_still_raises_conflict():
     snap = build_market_snapshot(symbol="MU", market_report="Last close: $43.00", quote=None)
-    # No quote: the report's close becomes the fallback anchor, so the verified close is not applied.
-    assert snap["reference_price"] == 43.0
+    # No quote: the report's price is only a fallback anchor, so the verified close replaces it
+    # and the report's figure is still checked against it.
+    assert snap["reference_price"] == 43.0 and snap["source"] == "analysis_fallback"
+    replaced = apply_verified_close_fallback(snap, {"value": MU_QUOTE, "date": "2026-03-25", "source": "frozen"})
+    assert replaced["reference_price"] == MU_QUOTE and replaced["source"] == "verified_close"
+    assert replaced["price_anchor_conflict"] is True
 
     snap = {"reference_price": None, "analysis_price_hint": 43.0, "price_anchor_missing": True}
     filled = apply_verified_close_fallback(snap, {"value": MU_QUOTE, "date": "2026-03-25", "source": "frozen"})

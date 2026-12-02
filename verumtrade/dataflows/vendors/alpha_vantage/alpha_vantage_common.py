@@ -6,6 +6,8 @@ import json
 from datetime import datetime
 from io import StringIO
 
+from verumtrade.dataflows.vendors.shared.redaction import redact_secrets, redacted_exception
+
 API_BASE_URL = "https://www.alphavantage.co/query"
 
 # The free Alpha Vantage tier enforces a per-second burst limit; the pipeline fires several
@@ -75,8 +77,12 @@ def _make_api_request(function_name: str, params: dict) -> dict | str:
         api_params.pop("entitlement", None)
     
     for attempt in range(_RATE_LIMIT_MAX_RETRIES):
-        response = requests.get(API_BASE_URL, params=api_params)
-        response.raise_for_status()
+        try:
+            response = requests.get(API_BASE_URL, params=api_params)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            # requests puts the full URL, apikey included, in the message: mask it, drop the chain.
+            raise redacted_exception(exc) from None
 
         response_text = response.text
 
@@ -91,7 +97,9 @@ def _make_api_request(function_name: str, params: dict) -> dict | str:
                     if "rate limit" in info_message.lower() and attempt < _RATE_LIMIT_MAX_RETRIES - 1:
                         time.sleep(_RATE_LIMIT_BASE_SLEEP_S * (attempt + 1))
                         continue
-                    raise AlphaVantageRateLimitError(f"Alpha Vantage rate limit exceeded: {info_message}")
+                    raise AlphaVantageRateLimitError(
+                        f"Alpha Vantage rate limit exceeded: {redact_secrets(info_message)}"
+                    )
         except json.JSONDecodeError:
             # Response is not JSON (likely CSV data), which is normal
             pass

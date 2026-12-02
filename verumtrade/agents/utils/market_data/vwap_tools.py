@@ -18,6 +18,8 @@ import asyncio
 
 from langchain_core.tools import tool
 
+from verumtrade.dataflows.vendors.shared.point_in_time import point_in_time_tool
+
 logger = logging.getLogger(__name__)
 
 
@@ -162,6 +164,7 @@ def _safe_int(value: Any, default: int = 0) -> int:
 
 
 @tool
+@point_in_time_tool
 async def get_intraday_vwap_position(
     symbol: Annotated[str, "Stock ticker symbol (e.g., 'AAPL', 'NVDA')"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
@@ -370,6 +373,7 @@ async def get_intraday_vwap_position(
 
 
 @tool
+@point_in_time_tool
 async def get_multi_day_vwap_context(
     symbol: Annotated[str, "Stock ticker symbol"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],

@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable, Dict, Iterable
 from langchain_core.messages import ToolMessage
 
 from verumtrade.dataflows.interface import pop_vendor_telemetry
+from verumtrade.dataflows.vendors.shared.point_in_time import analysis_date_scope
 
 
 def _normalize_cache_value(value: Any) -> Any:
@@ -129,10 +130,12 @@ def create_cache_aware_tool_node(tools: Iterable[Any]) -> Callable[[Dict[str, An
             start = time.perf_counter()
             status = "success"
             try:
-                if hasattr(tool, "ainvoke"):
-                    result = await tool.ainvoke(args)
-                else:
-                    result = tool.invoke(args)
+                # Tools that take a date clamp it to the run's analysis date (no look-ahead).
+                with analysis_date_scope(state.get("trade_date")):
+                    if hasattr(tool, "ainvoke"):
+                        result = await tool.ainvoke(args)
+                    else:
+                        result = tool.invoke(args)
                 content = _content_from_result(result)
             except Exception as exc:
                 status = "error"

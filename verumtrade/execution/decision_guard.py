@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
-from verumtrade.utils.market_session import now_et
+from verumtrade.utils.market_session import now_et, session_close_et
 
 
 _NUMBER_PATTERN = r"([-+]?\d[\d,]*(?:\.\d+)?)"
@@ -124,7 +124,7 @@ def build_market_snapshot(
     return {
         "symbol": str(symbol or "").upper(),
         "asof": now_et().isoformat(),
-        "source": source or "analysis_fallback",
+        "source": source or ANALYSIS_FALLBACK_SOURCE,
         "reference_price": reference_price,
         "bid": bid,
         "ask": ask,
@@ -138,8 +138,12 @@ def build_market_snapshot(
 
 
 VERIFIED_CLOSE_SOURCE = "verified_close"
+ANALYSIS_FALLBACK_SOURCE = "analysis_fallback"
 # Prices that describe the market but are not executable quotes: LIMIT orders only.
 NON_EXECUTABLE_SOURCES = frozenset({VERIFIED_CLOSE_SOURCE, "finnhub_quote"})
+# Anchors a verified close outranks: a price quoted in an analyst report is prose, not market data
+# (it may be an intraday VWAP-tool price or a stale figure), so the price-history close replaces it.
+CLOSE_REPLACEABLE_SOURCES = frozenset({ANALYSIS_FALLBACK_SOURCE})
 MAX_ANCHOR_GAP = 0.35
 MIN_ANCHOR_GAP = 0.05
 
@@ -172,17 +176,29 @@ def apply_verified_close_fallback(
     snapshot: Optional[Dict[str, Any]],
     verified_close: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Fill a missing reference price with a verified historical close.
+    """Anchor the snapshot on a verified historical close when no quote backs it.
 
-    Never overrides a quote or an existing anchor. The filled snapshot is labelled so
-    reports and execution can tell a close-based anchor from a live quote.
+    Fills a missing reference price, and replaces a price that only came from an analyst
+    report (``analysis_fallback``); that price is kept as ``analysis_price_hint`` for the
+    conflict check. Never overrides a quote. The anchored snapshot is labelled so reports
+    and execution can tell a close-based anchor from a live quote.
     """
     snap = dict(snapshot or {})
-    if _to_float(snap.get("reference_price")) or not verified_close:
+    if not verified_close:
+        return snap
+    existing = _to_float(snap.get("reference_price"))
+    existing_source = str(snap.get("source") or "")
+    if existing and existing_source not in CLOSE_REPLACEABLE_SOURCES:
         return snap
     close = _to_float(verified_close.get("value"))
     if close is None or close <= 0:
         return snap
+    if existing:
+        snap["replaced_reference_price"] = {"value": existing, "source": existing_source}
+        if snap.get("analysis_price_hint") is None:
+            snap["analysis_price_hint"] = existing
+        # last_close came from the same report text; the verified close supersedes it.
+        snap["last_close"] = close
     snap.update(
         {
             "reference_price": close,
@@ -192,6 +208,10 @@ def apply_verified_close_fallback(
             "price_anchor_missing": False,
         }
     )
+    close_et = session_close_et(verified_close.get("date"))
+    if close_et is not None:
+        # The snapshot describes that close, not the moment the run happened to execute.
+        snap["asof"] = close_et.isoformat()
     if snap.get("last_close") is None:
         snap["last_close"] = close
     hint = _to_float(snap.get("analysis_price_hint"))

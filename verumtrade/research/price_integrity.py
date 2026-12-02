@@ -91,14 +91,30 @@ def check_splits(
     splits: list[dict[str, Any]],
     second_closes: list[tuple[str, float]],
     second_source: str,
+    fallback_closes: Callable[[], list[tuple[str, float]]] | None = None,
 ) -> list[dict[str, Any]]:
+    """``fallback_closes`` (called at most once) stands in for the primary series when it has no
+    bar on one side of the split, e.g. yfinance leaving the split day and the sessions after it
+    empty, which otherwise reads as an unresolved split."""
     results = []
+    fallback: list[tuple[str, float]] | None = None
     for split in splits:
         day, factor = split["date"], split["factor"]
         continuity = classify_split_continuity(closes, day, factor)
+        primary_source = "primary"
+        if continuity["status"] == "insufficient" and fallback_closes is not None:
+            if fallback is None:
+                try:
+                    fallback = list(fallback_closes() or [])
+                except Exception as exc:
+                    logger.warning("Fallback price history unavailable: %s", type(exc).__name__)
+                    fallback = []
+            alt = classify_split_continuity(fallback, day, factor)
+            if alt["status"] != "insufficient":
+                continuity, primary_source = alt, "alpaca"
         second = classify_split_continuity(second_closes, day, factor)
         cross = (
-            compare_scales(closes, second_closes, factor)
+            compare_scales(fallback if primary_source == "alpaca" and fallback else closes, second_closes, factor)
             if second["status"] != "insufficient"
             else {"status": "unavailable", "days": 0}
         )
@@ -113,7 +129,14 @@ def check_splits(
         else:
             verdict = "unresolved"
         results.append(
-            {**split, "verdict": verdict, "continuity": continuity, "cross_vendor": cross, "second_source": second_source}
+            {
+                **split,
+                "verdict": verdict,
+                "continuity": continuity,
+                "cross_vendor": cross,
+                "second_source": second_source,
+                "primary_source": primary_source,
+            }
         )
     return results
 
@@ -122,6 +145,17 @@ def _default_history(ticker: str, start: str, end: str) -> str:
     from verumtrade.dataflows.vendors.yfinance.y_finance import get_YFin_data_online
 
     return get_YFin_data_online(ticker, start, end)
+
+
+def _default_fallback_history(ticker: str, start: str, end: str) -> list[tuple[str, float]]:
+    """Alpaca daily closes (split-adjusted), for when the primary series has a hole at a split."""
+    from verumtrade.dataflows.vendors.alpaca.alpaca import fetch_stock_bars_df_alpaca
+
+    frame = fetch_stock_bars_df_alpaca(ticker, start, end)
+    if frame is None or len(frame) == 0:
+        return []
+    rows = [(str(idx)[:10], _to_float(val)) for idx, val in frame["Close"].items()]
+    return sorted((d, c) for d, c in rows if c and c > 0 and d <= end)
 
 
 def _default_second_history(ticker: str, start: str, end: str) -> list[tuple[str, float]]:
@@ -181,6 +215,7 @@ def build_price_integrity(
     *,
     history_fetch: Callable[[str, str, str], str] | None = None,
     second_fetch: Callable[[str, str, str], list[tuple[str, float]]] | None = None,
+    fallback_fetch: Callable[[str, str, str], list[tuple[str, float]]] | None = None,
     quote_fetch: Callable[[str], dict[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -206,7 +241,13 @@ def build_price_integrity(
                 second = (second_fetch or _default_second_history)(ticker, start, end.isoformat())
             except Exception as exc:
                 logger.warning("Second price vendor unavailable: %s", type(exc).__name__)
-            out["splits"] = check_splits(closes, splits, second, "twelve_data")
+            out["splits"] = check_splits(
+                closes,
+                splits,
+                second,
+                "twelve_data",
+                fallback_closes=lambda: (fallback_fetch or _default_fallback_history)(ticker, start, end.isoformat()),
+            )
     except Exception as exc:
         logger.warning("Price integrity check unavailable: %s", type(exc).__name__)
     out["quote"] = fetch_reference_quote(ticker, end.isoformat(), fetch=quote_fetch, now=now)

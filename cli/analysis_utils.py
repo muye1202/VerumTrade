@@ -592,7 +592,9 @@ def run_single_ticker_analysis(
         update_display(layout, spinner_text)
 
         # Fetch live portfolio state for agent awareness (safe fallback if brokerage unavailable)
-        portfolio_ctx = fetch_portfolio_context(selections["ticker"])
+        portfolio_ctx = fetch_portfolio_context(
+            selections["ticker"], as_of_date=selections.get("analysis_date")
+        )
         if "Portfolio data unavailable" in portfolio_ctx:
             message_buffer.add_message(
                 "System",

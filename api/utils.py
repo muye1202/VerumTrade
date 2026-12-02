@@ -316,7 +316,7 @@ async def stream_analysis_ws(req, websocket: WebSocket) -> Dict[str, Any]:
     )
     
     await websocket.send_json({"event": "system", "content": f"Fetching portfolio context for {req.ticker}..."})
-    portfolio_ctx = fetch_portfolio_context(req.ticker)
+    portfolio_ctx = fetch_portfolio_context(req.ticker, as_of_date=req.analysis_date)
     await websocket.send_json({"event": "system", "content": f"Portfolio context loaded."})
     
     init_agent_state = graph.propagator.create_initial_state(
@@ -478,7 +478,7 @@ async def run_analysis_sync(req) -> Dict[str, Any]:
         continuation_analysts, config=config, debug=False
     )
 
-    portfolio_ctx = fetch_portfolio_context(req.ticker)
+    portfolio_ctx = fetch_portfolio_context(req.ticker, as_of_date=req.analysis_date)
 
     init_agent_state = graph.propagator.create_initial_state(
         req.ticker,

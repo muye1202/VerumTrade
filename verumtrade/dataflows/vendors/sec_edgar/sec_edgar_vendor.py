@@ -205,19 +205,52 @@ def _resolve_ticker_from_cik(cik: str) -> str:
 
 
 _ITEM_LABELS = {
-    "2.02": "Results of operations (earnings)",
     "1.01": "Material agreement",
     "1.02": "Agreement terminated",
+    "1.03": "Bankruptcy or receivership",
+    "1.05": "Material cybersecurity incident",
     "2.01": "Acquisition/disposition completed",
+    "2.02": "Results of operations (earnings)",
     "2.03": "New financial obligation",
+    "2.04": "Obligation accelerated",
     "2.05": "Exit/restructuring costs",
     "2.06": "Material impairment",
     "3.01": "Delisting notice",
+    "3.02": "Unregistered equity sale",
+    "3.03": "Change to security holders' rights",
+    "4.01": "Auditor change",
+    "4.02": "Non-reliance on prior financials",
+    "5.01": "Change in control",
     "5.02": "Officer/director change",
+    "5.03": "Charter/bylaw amendment",
     "5.07": "Shareholder vote results",
+    "5.08": "Shareholder nomination deadline",
     "7.01": "Reg FD disclosure",
     "8.01": "Other material event",
+    "9.01": "Financial statements and exhibits",
 }
+
+ITEM_LABELS = _ITEM_LABELS  # public name for callers outside this module
+
+
+def parse_8k_items(raw_items: Any = None, *texts: Any) -> List[str]:
+    """8-K Item numbers ("5.07", ...) from the EDGAR ``items`` field, else from filing text.
+
+    ``raw_items`` is EDGAR's comma-separated string (or a list). When it is empty, Item numbers
+    written in the given texts ("Item 5.07", "Items 5.03 and 9.01") are used instead.
+    """
+    import re
+
+    if isinstance(raw_items, (list, tuple)):
+        candidates = [str(code).strip() for code in raw_items]
+    else:
+        candidates = [code.strip() for code in str(raw_items or "").split(",")]
+    codes = [code for code in candidates if re.fullmatch(r"\d{1,2}\.\d{2}", code)]
+    if not codes:
+        text = " ".join(str(t or "") for t in texts)
+        for match in re.finditer(r"\bItems?\s+((?:\d{1,2}\.\d{2}\b(?:\s*(?:,|and|&)\s*)?)+)", text, re.I):
+            codes.extend(re.findall(r"\d{1,2}\.\d{2}", match.group(1)))
+    return list(dict.fromkeys(codes))
 
 
 def get_company_news_sec(ticker: str, start_date: str, end_date: str, limit: int = 20) -> str:

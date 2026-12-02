@@ -208,7 +208,8 @@ Hard rules:
 - If the market is closed, do not use MARKET orders.
 - All prices must be anchored to market_snapshot.reference_price.
 - If market_snapshot.source is "verified_close" (last close on reference_price_date) or "finnhub_quote" (no bid/ask), the reference is not executable: use LIMIT orders only, never MARKET.
-- Stop loss represents thesis invalidation, not an arbitrary percentage distance.
+- This system only opens longs. A BUY's STOP_LOSS is the level BELOW the entry (trigger/limit) where the long thesis is invalidated, and TAKE_PROFIT is ABOVE the entry; never an arbitrary percentage distance.
+- If SCENARIO ANALYSIS level_side is "bearish", its bearish_levels belong to a bear/avoid thesis: bear_thesis_invalidation is a level ABOVE price that disproves the bear case (at most a breakout trigger for a new long), never a STOP_LOSS, and downside_target is never a TAKE_PROFIT.
 - Take profit must be tied to scenario target, resistance, or reward/risk logic.
 {plan_mechanics_prompt_rule(get_config())}- If SCENARIO ANALYSIS status is incomplete, do not supply price levels it withheld: keep ACTION HOLD and state what is missing.
 - Position size must be reduced when evidence quality is weak, event risk is high, or reward/risk is poor.
@@ -260,7 +261,7 @@ FINAL TRANSACTION PROPOSAL:
 - STOP_LOSS: [REQUIRED numeric price for BUY/SELL; for HOLD use the compiler value, or "N/A" when the compiler withheld it]
 - TAKE_PROFIT: [REQUIRED numeric price for BUY/SELL; for HOLD use the compiler value, or "N/A" when the compiler withheld it]
 - POSITION_SIZE_PCT: [for BUY only: percent of available capital/effective buying power; otherwise "N/A"]
-- TIME_HORIZON: [e.g., "1-3 days", "1-2 weeks", "swing trade"]
+- TIME_HORIZON: {holding_text} [the requested holding period; do not shorten it]
 - CONFIDENCE: HIGH / MEDIUM / LOW
 - RATIONALE: [one-sentence summary]
 ---""",

@@ -820,13 +820,14 @@ class Stage2Scorer:
             parse_price_volume_csv,
         )
         from datetime import datetime, timedelta
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start_date = (end_dt - timedelta(days=60)).strftime("%Y-%m-%d")
 
         def _roc_20d(symbol: str) -> float:
-            raw_csv = route_to_vendor("get_stock_data", symbol, start_date, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", symbol, start_date, trade_date)
             prices, _ = parse_price_volume_csv(raw_csv)
             ret = compute_return_pct(prices, 20)
             if ret is None:

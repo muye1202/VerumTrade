@@ -611,7 +611,8 @@ class MomentumAnomalyScanner:
         miss the fetched CSV is stored into *ohlcv_cache* so other
         consumers (e.g. Stage 1) can benefit.
         """
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         cache = ohlcv_cache if ohlcv_cache is not None else {}
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
@@ -619,7 +620,7 @@ class MomentumAnomalyScanner:
         try:
             raw_csv = cache.get(ticker)
             if raw_csv is None:
-                raw_csv = route_to_vendor("get_stock_data", ticker, start_date, trade_date)
+                raw_csv = route_to_vendor_raw("get_stock_data", ticker, start_date, trade_date)
                 cache[ticker] = raw_csv  # populate for other consumers
 
             prices, volumes = parse_price_volume_csv(raw_csv)

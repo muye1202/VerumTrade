@@ -37,7 +37,8 @@ class Propagator:
         blocking the event loop). When omitted, they are built lazily here — safe for sync callers,
         and an empty dict when the underlying data is unavailable or disabled.
         """
-        market_session = describe_us_market_session()
+        # A past-date run describes the session at its analysis date's close, never the wall clock.
+        market_session = describe_us_market_session(analysis_date=trade_date)
         horizon = get_time_horizon_spec(time_horizon).key
         empty_graph = build_evidence_graph({})
         empty_admissibility = validate_admissible_evidence([], time_horizon=horizon)

@@ -8,7 +8,23 @@ so the Trader and Risk Manager nodes can make portfolio-aware decisions.
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+_ET = ZoneInfo("America/New_York")
+
+
+def is_past_analysis_date(as_of_date: Optional[str], *, now: Optional[datetime] = None) -> bool:
+    """True when ``as_of_date`` (YYYY-MM-DD) is before today in America/New_York."""
+    if not as_of_date:
+        return False
+    try:
+        day = datetime.strptime(str(as_of_date).strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    today = (now or datetime.now(_ET)).astimezone(_ET).date()
+    return day < today
 
 
 def fetch_portfolio_capital(
@@ -41,6 +57,7 @@ def fetch_portfolio_context(
     api_key: Optional[str] = None,
     secret_key: Optional[str] = None,
     paper: bool = True,
+    as_of_date: Optional[str] = None,
 ) -> str:
     """
     Fetch current portfolio state from Alpaca and format as a prompt-ready string.
@@ -53,7 +70,23 @@ def fetch_portfolio_context(
 
     If Alpaca is unavailable, returns a minimal fallback string so the pipeline
     never crashes - it just operates without portfolio awareness.
+
+    When ``as_of_date`` is before today (America/New_York) the run analyses the past, so
+    live prices (the quote, position values, unrealized P&L) are left out: they are
+    after the analysis date. Holdings, cost basis and cash are kept.
     """
+    live_prices = not is_past_analysis_date(as_of_date)
+    quote_price = _live_quote_price(ticker) if live_prices else None
+
+    try:
+        return _fetch_from_alpaca(
+            ticker, api_key, secret_key, paper, quote_price, live_prices=live_prices, as_of_date=as_of_date
+        )
+    except Exception as e:
+        return _fallback_context(ticker, str(e), quote_price)
+
+
+def _live_quote_price(ticker: str) -> Optional[float]:
     quote_price = None
     try:
         import yfinance as yf
@@ -67,11 +100,7 @@ def fetch_portfolio_context(
                 quote_price = float(hist["Close"].iloc[-1])
     except Exception:
         pass
-
-    try:
-        return _fetch_from_alpaca(ticker, api_key, secret_key, paper, quote_price)
-    except Exception as e:
-        return _fallback_context(ticker, str(e), quote_price)
+    return quote_price
 
 
 def fetch_portfolio_symbols(
@@ -161,6 +190,9 @@ def _fetch_from_alpaca(
     secret_key: Optional[str],
     paper: bool,
     quote_price: Optional[float] = None,
+    *,
+    live_prices: bool = True,
+    as_of_date: Optional[str] = None,
 ) -> str:
     client = _build_trading_client(api_key, secret_key, paper)
 
@@ -168,7 +200,9 @@ def _fetch_from_alpaca(
     positions = client.get_all_positions()
     capital = _normalize_portfolio_capital(account, positions_count=len(positions))
 
-    return _format_portfolio_string(ticker, positions, capital, quote_price=quote_price)
+    return _format_portfolio_string(
+        ticker, positions, capital, quote_price=quote_price, live_prices=live_prices, as_of_date=as_of_date
+    )
 
 
 def _format_portfolio_string(
@@ -176,8 +210,13 @@ def _format_portfolio_string(
     positions,
     capital: Dict[str, Any],
     quote_price: Optional[float] = None,
+    *,
+    live_prices: bool = True,
+    as_of_date: Optional[str] = None,
 ) -> str:
     ticker_upper = ticker.upper()
+    if not live_prices:
+        quote_price = None
 
     equity = float(capital["equity"])
     cash = float(capital["cash"])
@@ -191,9 +230,25 @@ def _format_portfolio_string(
     lines.append(f"- Buying Power: ${buying_power:,.2f}")
     lines.append(f"- Effective Buying Power: ${effective_buying_power:,.2f}")
     lines.append(f"- Number of Open Positions: {int(capital['positions_count'])}")
+    if not live_prices:
+        lines.append(
+            f"- Note: the analysis date {as_of_date} is in the past. Live prices, position values and "
+            "unrealized P&L are omitted (they are after the analysis date); holdings and cost basis are current."
+        )
     lines.append("")
 
-    if positions:
+    if positions and not live_prices:
+        lines.append("### All Current Positions:")
+        lines.append("| Symbol | Qty | Avg Cost |")
+        lines.append("|--------|-----|----------|")
+        for p in positions:
+            sym = p.symbol
+            qty = float(p.qty)
+            avg_cost = _safe_float(getattr(p, "avg_entry_price", None), default=0.0) or 0.0
+            marker = " **< TARGET**" if sym.upper() == ticker_upper else ""
+            lines.append(f"| {sym}{marker} | {qty:,.0f} | ${avg_cost:,.2f} |")
+        lines.append("")
+    elif positions:
         lines.append("### All Current Positions:")
         lines.append("| Symbol | Qty | Avg Cost | Current Value | Unrealized P&L | P&L % |")
         lines.append("|--------|-----|----------|---------------|----------------|-------|")
@@ -224,7 +279,20 @@ def _format_portfolio_string(
             break
 
     lines.append(f"### Position in {ticker_upper} (Analysis Target):")
-    if target_position:
+    if target_position and not live_prices:
+        qty = float(target_position.qty)
+        avg_cost = _safe_float(getattr(target_position, "avg_entry_price", None), default=0.0) or 0.0
+        lines.append(f"- **Currently Holding: {qty:,.0f} shares**")
+        lines.append(f"- Average Entry Price: ${avg_cost:,.2f}")
+        lines.append("")
+        lines.append("**ACTIONABILITY:**")
+        lines.append(
+            f"- BUY -> Will ADD to existing {qty:,.0f}-share position "
+            f"(effective buying power: ${effective_buying_power:,.2f})"
+        )
+        lines.append(f"- SELL -> Will LIQUIDATE some or all of your {qty:,.0f} shares")
+        lines.append(f"- HOLD -> Maintain current {qty:,.0f}-share position")
+    elif target_position:
         qty = float(target_position.qty)
         mkt_val = float(target_position.market_value)
         upl = float(target_position.unrealized_pl)

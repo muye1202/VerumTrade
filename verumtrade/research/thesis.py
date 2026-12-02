@@ -17,6 +17,7 @@ from datetime import date, timedelta
 from typing import Any, Callable
 
 from verumtrade.execution.decision_guard import (
+    VERIFIED_CLOSE_SOURCE,
     apply_verified_close_fallback,
     build_market_snapshot,
     reference_quote_from_state,
@@ -356,6 +357,11 @@ Rules:
 - expectations.baseline_type is "consensus_snapshot" only if CONSENSUS SNAPSHOT below lists observations.
   If no baseline exists, use "none" and set surprise_measurable to false; do not claim something is or is not priced in.
 - planning_levels may be null when no defensible level exists; a thesis can be useful without a target.
+- planning_levels are directional and must match conditional_decision.action. For a BUY thesis the target is
+  above REFERENCE PRICE and the invalidation (the long stop) is below it. For a bearish/avoid thesis
+  (SELL, HOLD or NO_TRADE) the target is the downside level and the invalidation is the level ABOVE price
+  that would prove the bear case wrong. This system only trades long: a bearish level pair is never used
+  as a long stop/target, so do not present the bear-case invalidation as a stop for a new long.
 - If a key premise would change the action if false, give conditional_decision.conditions.
 
 End your reply with:
@@ -438,12 +444,41 @@ def compile_thesis_outputs(
     if action == "BUY" and reference_price and target is not None and stop is not None:
         if not stop < reference_price < target:
             levels["missing"].append("planning levels are inconsistent with a long position (need stop < price < target)")
+            levels["rejected_levels"] = {"target_price": target, "invalidation_price": stop, "level_side": levels.get("level_side")}
             levels["target_price"] = levels["invalidation_price"] = levels["reward_risk"] = None
+            levels["level_side"] = None
     return {
         "thesis_levels": levels,
         "thesis_calculations": calculations,
         "thesis_scenario_analysis": scenario_analysis_from_thesis(thesis, levels),
     }
+
+
+def thesis_price_anchor(
+    snapshot: dict[str, Any] | None, price_context: dict[str, Any] | None
+) -> tuple[float | None, str, dict[str, Any]]:
+    """The thesis reference price, where it came from, and any market_snapshot update to publish.
+
+    A quote in the snapshot wins. Otherwise (no price, or only a price quoted in an analyst
+    report) the last verified close at or before as_of is the anchor, and it is published in
+    market_snapshot so the trader and risk judge use the same anchor.
+    """
+    snapshot = dict(snapshot or {})
+    reference_price = None
+    for key in ("reference_price", "last_price", "last", "close"):
+        try:
+            value = float(snapshot.get(key))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            reference_price = value
+            break
+    verified_close = verified_close_from_state({"price_context": price_context or {}})
+    if verified_close:
+        anchored = apply_verified_close_fallback(snapshot, verified_close)
+        if anchored.get("source") == VERIFIED_CLOSE_SOURCE:
+            return verified_close["value"], f"price_context.last_close@{verified_close['date']}", {"market_snapshot": anchored}
+    return reference_price, "market_snapshot.reference_price", {}
 
 
 def create_thesis_compiler(
@@ -481,26 +516,8 @@ def create_thesis_compiler(
             quote=reference_quote_from_state(state),
             snapshot_source=str(config.get("decision_snapshot_source") or "executor_quote_first"),
         )
-        reference_price = None
-        for key in ("reference_price", "last_price", "last", "close"):
-            try:
-                value = float(snapshot.get(key))
-            except (TypeError, ValueError):
-                continue
-            if value > 0:
-                reference_price = value
-                break
-
         price_context = load_price_context(ticker, as_of, horizon_days, fetch=price_fetch)
-        reference_ref = "market_snapshot.reference_price"
-        snapshot_update: dict[str, Any] = {}
-        verified_close = verified_close_from_state({"price_context": price_context})
-        if reference_price is None and verified_close:
-            # No live quote: anchor on the last verified close at or before as_of, and publish
-            # it in market_snapshot so the trader and risk judge use the same anchor.
-            snapshot_update = {"market_snapshot": apply_verified_close_fallback(snapshot, verified_close)}
-            reference_price = verified_close["value"]
-            reference_ref = f"price_context.last_close@{verified_close['date']}"
+        reference_price, reference_ref, snapshot_update = thesis_price_anchor(snapshot, price_context)
         expectation_snapshot = (expectation_loader or build_expectation_snapshot)(ticker, as_of)
         evidence_index = build_evidence_index(state)
         within = catalyst_in_horizon(state, calendar_days)

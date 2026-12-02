@@ -8,7 +8,7 @@ import asyncio
 
 from langchain_core.tools import tool
 
-from verumtrade.dataflows.interface import route_to_vendor
+from verumtrade.dataflows.interface import route_to_vendor_raw
 
 
 @dataclass(frozen=True)
@@ -138,7 +138,8 @@ async def get_price_action_summary(
     end_date = curr_dt.strftime("%Y-%m-%d")
 
     try:
-        raw = await asyncio.to_thread(route_to_vendor, "get_stock_data", symbol, start_date, end_date)
+        # The tool reports metrics computed from the series, so it needs every row (no compaction).
+        raw = await asyncio.to_thread(route_to_vendor_raw, "get_stock_data", symbol, start_date, end_date)
     except Exception as e:
         return f"Error: failed to fetch OHLCV for {symbol} ({start_date} → {end_date}): {e}"
     if isinstance(raw, str) and raw.lower().startswith("no data found"):

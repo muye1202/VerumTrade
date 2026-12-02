@@ -5,6 +5,7 @@ General technical and numerical utilities required across different stages of th
 """
 
 import json
+import logging
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,6 +16,20 @@ from .pipeline_cache import (
     stable_key,
 )
 
+
+logger = logging.getLogger(__name__)
+
+
+def vendor_routes():
+    """``(route_to_vendor, route_to_vendor_raw)``; the raw route skips prompt-size compaction.
+
+    Resolved from ``sys.modules`` at call time so a stubbed interface without the raw route
+    still works (it falls back to ``route_to_vendor``).
+    """
+    import importlib
+
+    interface = importlib.import_module("verumtrade.dataflows.interface")
+    return interface.route_to_vendor, getattr(interface, "route_to_vendor_raw", interface.route_to_vendor)
 
 def strip_markdown_json_fence(text: str) -> str:
     content = text.strip()
@@ -46,9 +61,35 @@ def safe_float(value: Any) -> Optional[float]:
         return None
 
 
+# Inserted by prompt-size compaction (``dataflows.interface._clip_middle_text``) and
+# ``context_budget``: rows on either side of it are not adjacent sessions.
+TRUNCATION_MARKER_RE = re.compile(r"\n?\.\.\.\[TRUNCATED \d+ chars\]\.\.\.\n?")
+
+
+def is_truncated_payload(raw: Any) -> bool:
+    return bool(TRUNCATION_MARKER_RE.search(str(raw or "")))
+
+
+def _untruncated_csv_lines(raw_csv: str) -> List[str]:
+    """CSV lines, keeping only the rows after a truncation marker (a contiguous recent segment).
+
+    A clipped payload keeps its head and tail; parsing both as one series fakes a continuous
+    history and every return windowed across the gap is wrong. The tail ends at the requested
+    date, so it is the segment worth keeping; the line cut by the marker is dropped.
+    """
+    text = str(raw_csv)
+    parts = TRUNCATION_MARKER_RE.split(text)
+    if len(parts) == 1:
+        return [l for l in text.split("\n") if l.strip() and not l.startswith("#")]
+    logger.warning("OHLCV payload was truncated; using only the rows after the truncation marker.")
+    head = [l for l in parts[0].split("\n") if l.strip() and not l.startswith("#")]
+    tail = parts[-1].split("\n")[1:]  # the first tail line was cut mid-row
+    return head[:1] + [l for l in tail if l.strip() and not l.startswith("#")]
+
+
 def parse_ohlcv_rows(raw_csv: str) -> List[Dict[str, Any]]:
-    """Parse canonical OHLCV CSV payload into row dicts."""
-    lines = [l for l in str(raw_csv).split("\n") if l.strip() and not l.startswith("#")]
+    """Parse canonical OHLCV CSV payload into row dicts (never across a truncation marker)."""
+    lines = _untruncated_csv_lines(raw_csv)
     if len(lines) < 2:
         return []
 

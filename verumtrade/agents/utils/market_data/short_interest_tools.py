@@ -24,6 +24,8 @@ import asyncio
 
 from langchain_core.tools import tool
 
+from verumtrade.dataflows.vendors.shared.point_in_time import point_in_time_tool
+
 logger = logging.getLogger(__name__)
 
 
@@ -129,6 +131,7 @@ def _get_recent_short_volume(symbol: str, curr_date: datetime, days: int = 10) -
 
 
 @tool
+@point_in_time_tool
 async def get_short_interest_data(
     symbol: Annotated[str, "Stock ticker symbol (e.g., 'AAPL', 'GME')"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
@@ -334,6 +337,7 @@ Try a different symbol or check back later.
 
 
 @tool
+@point_in_time_tool
 async def get_squeeze_candidates_assessment(
     symbol: Annotated[str, "Stock ticker symbol"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],

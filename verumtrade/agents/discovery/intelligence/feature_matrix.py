@@ -21,7 +21,8 @@ def build_ohlcv_cache(
     cache_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, str], Dict[str, Any]]:
     """Fetch and cache OHLCV csv payloads for a ticker universe."""
-    from verumtrade.dataflows.interface import route_to_vendor
+    from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+    route_to_vendor, route_to_vendor_raw = vendor_routes()
 
     symbols = sorted({
         str(t).strip().upper()
@@ -61,7 +62,7 @@ def build_ohlcv_cache(
         if hit and isinstance(cached, str) and cached.strip():
             return symbol, cached, False, True
         try:
-            raw_csv = route_to_vendor("get_stock_data", symbol, start_date, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", symbol, start_date, trade_date)
             payload = str(raw_csv or "")
             if payload.strip():
                 save_cache_value(

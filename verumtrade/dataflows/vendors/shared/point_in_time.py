@@ -9,12 +9,69 @@ exists yet.
 
 from __future__ import annotations
 
+import functools
+import inspect
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, time, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 DEFAULT_CUTOFF_ET = "18:30"
+
+# The analysis date of the run whose tools are executing (set by the analyst tool node).
+_RUN_ANALYSIS_DATE: ContextVar[Optional[str]] = ContextVar("run_analysis_date", default=None)
+
+
+@contextmanager
+def analysis_date_scope(date_str: str | None) -> Iterator[None]:
+    """Make ``date_str`` the run's analysis date for tools called inside the block."""
+    day = parse_date(date_str)
+    token = _RUN_ANALYSIS_DATE.set(day.strftime("%Y-%m-%d") if day else None)
+    try:
+        yield
+    finally:
+        _RUN_ANALYSIS_DATE.reset(token)
+
+
+def current_analysis_date() -> Optional[str]:
+    return _RUN_ANALYSIS_DATE.get()
+
+
+def clamp_to_analysis_date(date_str: str | None) -> tuple[str | None, str]:
+    """``(date, note)``: a requested date after the run's analysis date becomes the analysis date.
+
+    A model can ask a tool for a later day than the run analyses (e.g. "today" on a past
+    analysis date); on a live host that returns data the decision could not have known.
+    """
+    limit = current_analysis_date()
+    requested = parse_date(date_str)
+    if not limit or requested is None or requested.strftime("%Y-%m-%d") <= limit:
+        return date_str, ""
+    note = (
+        f"Note: requested date {requested.strftime('%Y-%m-%d')} is after this run's analysis date "
+        f"{limit}; data shown is as of {limit} (no look-ahead)."
+    )
+    return limit, note
+
+
+def point_in_time_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a tool coroutine so its ``curr_date`` never runs past the run's analysis date."""
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        bound = signature.bind_partial(*args, **kwargs)
+        clamped, note = clamp_to_analysis_date(bound.arguments.get("curr_date"))
+        if note:
+            bound.arguments["curr_date"] = clamped
+        result = await fn(*bound.args, **bound.kwargs)
+        if note and isinstance(result, str):
+            return f"{note}\n\n{result}"
+        return result
+
+    return wrapper
 
 
 def _cutoff_clock() -> time:

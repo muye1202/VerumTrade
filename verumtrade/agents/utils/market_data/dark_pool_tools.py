@@ -31,6 +31,8 @@ import asyncio
 
 from langchain_core.tools import tool
 
+from verumtrade.dataflows.vendors.shared.point_in_time import point_in_time_tool
+
 logger = logging.getLogger(__name__)
 
 
@@ -118,6 +120,7 @@ def _get_recent_short_volume(symbol: str, curr_date: datetime, lookback_days: in
 
 
 @tool
+@point_in_time_tool
 async def get_dark_pool_short_volume(
     symbol: Annotated[str, "Stock ticker symbol (e.g., 'AAPL', 'NVDA')"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
@@ -235,6 +238,7 @@ Try again tomorrow or check that {symbol} is an NMS security.
 
 
 @tool
+@point_in_time_tool
 async def get_off_exchange_volume_context(
     symbol: Annotated[str, "Stock ticker symbol"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
@@ -367,6 +371,7 @@ Real-time dark pool prints require paid services like:
 
 
 @tool
+@point_in_time_tool
 async def get_finra_ats_summary(
     symbol: Annotated[str, "Stock ticker symbol"],
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],

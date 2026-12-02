@@ -291,6 +291,14 @@ def build_execution_plan_compiler(
         missing = ", ".join(str(m) for m in scenario_analysis.get("missing_inputs") or []) or "unspecified"
         checks.append(f"scenario levels incomplete ({missing}): HOLD enforced")
         actionable = False
+    long_level_problems = level_order_problems("BUY", reference_price, stop_loss, take_profit)
+    if long_level_problems:
+        checks.append(
+            "scenario levels do not fit a long entry ("
+            + "; ".join(long_level_problems)
+            + "): BUY withheld"
+        )
+        actionable = False
     if thesis_decision:
         thesis_action = str(thesis_decision.get("action") or "").upper()
         thesis_mode = str(thesis_decision.get("execution_mode") or "")
@@ -351,6 +359,7 @@ def build_execution_plan_compiler(
         time_horizon=str(decision_brief.get("time_horizon") or ""),
         shares=shares,
         scenario_analysis=scenario_analysis,
+        reference_price=reference_price,
     )
     return compiler
 
@@ -438,6 +447,38 @@ def apply_trader_self_audit(
             repaired["take_profit"] = _round_price((scenario_analysis.get("bull_case") or {}).get("target_price") or reference_price * 1.10)
             repairs.append("filled TAKE_PROFIT from scenario bull-case target")
 
+    # Stop below entry and take-profit above it for a long. A SELL here exits a held long, so its
+    # stop/take-profit still describe that long; SELL levels are checked on contract branches.
+    action = str(repaired.get("recommended_action") or "HOLD").upper()
+    long_entry = _positive_price(repaired.get("limit_price")) if action == "BUY" else None
+    long_problems = level_order_problems(
+        "BUY",
+        long_entry or reference_price,
+        repaired.get("stop_loss"),
+        repaired.get("take_profit"),
+    )
+    if long_problems:
+        violations.append("Levels do not fit a long entry: " + "; ".join(long_problems) + ".")
+        if action == "BUY":
+            _repair_to_wait_hold(repaired)
+            repairs.append("set BUY to HOLD because its stop/take-profit are on the wrong side of entry")
+    for branch in _contract_branches(execution_plan_compiler):
+        template = branch.get("action_template") if isinstance(branch.get("action_template"), dict) else {}
+        branch_action = str(template.get("action") or "").upper()
+        price = (branch.get("conditions") or {}).get("price") or {}
+        trigger = price.get("close_above") if branch_action == "BUY" else price.get("close_below")
+        branch_problems = level_order_problems(
+            branch_action,
+            _positive_price(template.get("limit_price")) or _positive_price(trigger) or reference_price,
+            template.get("stop_loss"),
+            template.get("take_profit"),
+        )
+        if branch_problems:
+            branch_id = branch.get("branch_id") or "?"
+            violations.append(f"Contract branch {branch_id}: " + "; ".join(branch_problems) + ".")
+            repairs.append(f"withheld {branch_action} branch {branch_id} with inverted levels")
+
+    action = str(repaired.get("recommended_action") or "HOLD").upper()
     for field in ("limit_price", "stop_price", "stop_loss", "take_profit"):
         value = _float_or_none(repaired.get(field))
         if reference_price is None:
@@ -466,6 +507,7 @@ def apply_trader_self_audit(
         time_horizon=str(decision_brief.get("time_horizon") or ""),
         shares=(current_position.get("shares") if isinstance(current_position.get("shares"), int) else None),
         scenario_analysis=scenario_analysis,
+        reference_price=reference_price,
     )
     final_action = str(repaired.get("recommended_action") or "HOLD").upper()
     final_intent = str(repaired.get("recommended_execution_intent") or "").upper()
@@ -1082,6 +1124,7 @@ def _canonical_contract(
     time_horizon: str,
     shares: int | None,
     scenario_analysis: dict[str, Any],
+    reference_price: float | None = None,
 ) -> dict[str, Any]:
     if compiler["recommended_decision_version"] == "v1":
         quantity = shares if compiler["recommended_action"] == "SELL" else None
@@ -1111,49 +1154,38 @@ def _canonical_contract(
     if bull_target is None:
         # Without a price level the branch cannot be conditioned on price; an unconditioned
         # BUY branch would fire at any price, so emit a HOLD branch gated on manual confirmation.
-        return {
-            "decision_version": "v2",
-            "ticker": ticker,
-            "plan_mode": "conditional",
-            "execution_plan": [
-                {
-                    "branch_id": "await_reference_price",
-                    "priority": 1,
-                    "conditions": {"schedule": {"session_constraint": "MARKET_HOURS"}},
-                    "event_conditions": [
-                        {
-                            "event_key": "reference_price_available",
-                            "requires_confirmation": True,
-                            "expected_value": None,
-                        }
-                    ],
-                    "action_template": {
-                        "action": "HOLD",
-                        "quantity": None,
-                        "order_type": "MARKET",
-                        "time_in_force": "DAY",
-                        "extended_hours": False,
-                        "limit_price": None,
-                        "stop_price": None,
-                        "trail_percent": None,
-                        "trail_price": None,
-                        "stop_loss": None,
-                        "take_profit": None,
-                        "position_size_pct": None,
-                        "time_horizon": time_horizon,
-                        "confidence": compiler["confidence"],
-                        "rationale": "No reference price: re-run analysis once a quote is available.",
-                    },
-                }
-            ],
-            "default_action": None,
-            "time_horizon": time_horizon,
-            "confidence": compiler["confidence"],
-            "rationale": "Reference price missing; numeric levels withheld.",
-            "action": "HOLD",
-            "execution_intent": "wait_for_trigger",
-            "override_reason": None,
-        }
+        return _hold_only_contract(
+            compiler,
+            ticker=ticker,
+            time_horizon=time_horizon,
+            branch_id="await_reference_price",
+            event_key="reference_price_available",
+            branch_rationale="No reference price: re-run analysis once a quote is available.",
+            rationale="Reference price missing; numeric levels withheld.",
+        )
+
+    # The conditional long enters on a close back above the reference price and exits at the
+    # scenario stop and target. Levels on the wrong side of that entry (a bearish level set
+    # mapped onto a long) are not emitted as a BUY branch.
+    entry = _positive_price(reference_price)
+    problems = (
+        level_order_problems("BUY", entry, compiler["stop_loss"], compiler["take_profit"])
+        if entry is not None
+        else ["reference price unavailable"]
+    )
+    if problems:
+        return _hold_only_contract(
+            compiler,
+            ticker=ticker,
+            time_horizon=time_horizon,
+            branch_id="levels_inconsistent",
+            event_key="scenario_levels_consistent",
+            branch_rationale=(
+                "No long branch: " + "; ".join(problems) + ". Re-derive target and invalidation before any BUY."
+            ),
+            rationale="Scenario levels do not fit a long entry; BUY branch withheld.",
+        )
+    entry = _round_price(entry)
 
     return {
         "decision_version": "v2",
@@ -1165,7 +1197,7 @@ def _canonical_contract(
                 "priority": 1,
                 "conditions": {
                     "price": {
-                        "close_above": (scenario_analysis.get("bull_case") or {}).get("target_price"),
+                        "close_above": entry,
                         "last_price": None,
                         "close_below": None,
                         "tolerance_pct": 0.0,
@@ -1179,7 +1211,7 @@ def _canonical_contract(
                     "order_type": "LIMIT",
                     "time_in_force": "DAY",
                     "extended_hours": False,
-                    "limit_price": (scenario_analysis.get("bull_case") or {}).get("target_price"),
+                    "limit_price": entry,
                     "stop_price": None,
                     "trail_percent": None,
                     "trail_price": None,
@@ -1200,6 +1232,94 @@ def _canonical_contract(
         "execution_intent": "wait_for_trigger",
         "override_reason": None,
     }
+
+
+def _hold_only_contract(
+    compiler: dict[str, Any],
+    *,
+    ticker: str,
+    time_horizon: str,
+    branch_id: str,
+    event_key: str,
+    branch_rationale: str,
+    rationale: str,
+) -> dict[str, Any]:
+    """A v2 contract whose only branch is a HOLD gated on manual confirmation of ``event_key``."""
+    return {
+        "decision_version": "v2",
+        "ticker": ticker,
+        "plan_mode": "conditional",
+        "execution_plan": [
+            {
+                "branch_id": branch_id,
+                "priority": 1,
+                "conditions": {"schedule": {"session_constraint": "MARKET_HOURS"}},
+                "event_conditions": [
+                    {
+                        "event_key": event_key,
+                        "requires_confirmation": True,
+                        "expected_value": None,
+                    }
+                ],
+                "action_template": {
+                    "action": "HOLD",
+                    "quantity": None,
+                    "order_type": "MARKET",
+                    "time_in_force": "DAY",
+                    "extended_hours": False,
+                    "limit_price": None,
+                    "stop_price": None,
+                    "trail_percent": None,
+                    "trail_price": None,
+                    "stop_loss": None,
+                    "take_profit": None,
+                    "position_size_pct": None,
+                    "time_horizon": time_horizon,
+                    "confidence": compiler["confidence"],
+                    "rationale": branch_rationale,
+                },
+            }
+        ],
+        "default_action": None,
+        "time_horizon": time_horizon,
+        "confidence": compiler["confidence"],
+        "rationale": rationale,
+        "action": "HOLD",
+        "execution_intent": "wait_for_trigger",
+        "override_reason": None,
+    }
+
+
+def level_order_problems(action: Any, entry: Any, stop_loss: Any, take_profit: Any) -> list[str]:
+    """Why ``stop_loss``/``take_profit`` cannot belong to ``action`` entered at ``entry``.
+
+    BUY needs stop < entry < take-profit; SELL (a short) mirrors it. Missing values are not
+    problems here; an empty list means the levels are consistent.
+    """
+    side = str(action or "").upper()
+    price = _positive_price(entry)
+    if side not in {"BUY", "SELL"} or price is None:
+        return []
+    stop = _float_or_none(stop_loss)
+    target = _float_or_none(take_profit)
+    problems: list[str] = []
+    if side == "BUY":
+        if stop is not None and stop >= price:
+            problems.append(f"BUY stop_loss {stop:g} is not below entry {price:g}")
+        if target is not None and target <= price:
+            problems.append(f"BUY take_profit {target:g} is not above entry {price:g}")
+    else:
+        if stop is not None and stop <= price:
+            problems.append(f"SELL stop_loss {stop:g} is not above entry {price:g}")
+        if target is not None and target >= price:
+            problems.append(f"SELL take_profit {target:g} is not below entry {price:g}")
+    return problems
+
+
+def _contract_branches(compiler: Any) -> list[dict[str, Any]]:
+    contract = (compiler or {}).get("canonical_json_contract") if isinstance(compiler, dict) else None
+    branches = (contract or {}).get("execution_plan") if isinstance(contract, dict) else None
+    return [branch for branch in branches or [] if isinstance(branch, dict)]
 
 
 def _repair_to_wait_hold(compiler: dict[str, Any]) -> None:

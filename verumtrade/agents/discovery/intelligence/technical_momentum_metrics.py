@@ -516,12 +516,13 @@ class TechnicalMomentumScanner:
         return round(score, 2)
 
     def _compute_numeric_features(self, ticker: str, trade_date: str, spy_roc_20d: float) -> Optional[Dict[str, Any]]:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start_date = (end_dt - timedelta(days=380)).strftime("%Y-%m-%d")
         try:
-            raw_csv = route_to_vendor("get_stock_data", ticker, start_date, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", ticker, start_date, trade_date)
             prices, volumes = self._parse_price_volume_csv(raw_csv)
             if len(prices) < 30 or len(volumes) < 20:
                 return None
@@ -568,11 +569,12 @@ class TechnicalMomentumScanner:
             return None
 
     def _fetch_spy_roc_20d(self, trade_date: str) -> float:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start = (end_dt - timedelta(days=90)).strftime("%Y-%m-%d")
-        raw_csv = route_to_vendor("get_stock_data", "SPY", start, trade_date)
+        raw_csv = route_to_vendor_raw("get_stock_data", "SPY", start, trade_date)
         prices, _ = self._parse_price_volume_csv(raw_csv)
         ret = compute_return_pct(prices, 20)
         if ret is None:
@@ -693,12 +695,13 @@ class TechnicalMomentumScanner:
         ]
 
     def _fetch_ticker_technicals(self, ticker: str, trade_date: str) -> Optional[Dict[str, Any]]:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start_30d = (end_dt - timedelta(days=45)).strftime("%Y-%m-%d")
         try:
-            raw_csv = route_to_vendor("get_stock_data", ticker, start_30d, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", ticker, start_30d, trade_date)
             prices, volumes = parse_price_volume_csv(str(raw_csv or ""))
             if len(prices) < 10:
                 return None
@@ -753,12 +756,13 @@ class TechnicalMomentumScanner:
         return extract_indicator_value(raw_text)
 
     def _fetch_spy_returns(self, trade_date: str) -> Tuple[float, float]:
-        from verumtrade.dataflows.interface import route_to_vendor
+        from verumtrade.agents.discovery.intelligence.pipeline_utils import vendor_routes
+        route_to_vendor, route_to_vendor_raw = vendor_routes()
 
         end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
         start = (end_dt - timedelta(days=35)).strftime("%Y-%m-%d")
         try:
-            raw_csv = route_to_vendor("get_stock_data", "SPY", start, trade_date)
+            raw_csv = route_to_vendor_raw("get_stock_data", "SPY", start, trade_date)
             prices, _ = parse_price_volume_csv(str(raw_csv or ""))
             if len(prices) < 10:
                 return 0.0, 0.0

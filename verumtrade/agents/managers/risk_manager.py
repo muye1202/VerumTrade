@@ -24,6 +24,7 @@ from verumtrade.agents.utils.market_data.pullback_vulnerability import (
 )
 from verumtrade.graph.evidence_ledger_schema import build_evidence_ledger
 from verumtrade.graph.plan_mechanics import prompt_rule as plan_mechanics_prompt_rule
+from verumtrade.graph.risk_overlay import prompt_rule as risk_overlay_prompt_rule
 from verumtrade.graph.plan_patch_schema import (
     apply_valid_plan_patches,
     extract_plan_patches_from_text,
@@ -31,6 +32,7 @@ from verumtrade.graph.plan_patch_schema import (
 )
 from verumtrade.graph.debate_schema import (
     citable_evidence_ids_from_state,
+    evidence_aliases_from_state,
     invoke_with_contract_repair,
 )
 from verumtrade.graph.decision_schema import (
@@ -92,6 +94,8 @@ def create_risk_manager(llm, memory):
             risk_patches,
             trader_plan=trader_plan_v1,
             evidence_ids=citable_evidence_ids_from_state(state, evidence_ledger),
+            # Inference IDs (inf_*) count when their supporting facts are admitted ledger evidence.
+            evidence_aliases=evidence_aliases_from_state(state, evidence_ledger),
         )
         enforced_trader_plan_v1 = apply_valid_plan_patches(
             trader_plan_v1,
@@ -317,7 +321,7 @@ MODE SELECTION (decision_version <-> execution_intent) — READ CAREFULLY, THIS 
 - Treat Trader intent as primary mode selector; only override when hard constraints require it.
 - If you override Trader mode, include `override_reason` in canonical JSON and explain override in narrative.
 - Anchor all prices to market_snapshot.reference_price. `limit_price` (when used) must be within the current bid/ask range — it is the actual execution price of the order being placed right now, not a hypothetical future trigger. `stop_loss` and `take_profit` must be realistic risk levels relative to reference_price.
-{plan_mechanics_prompt_rule(config)}
+{plan_mechanics_prompt_rule(config)}{risk_overlay_prompt_rule(state, config)}
 Use `decision_version: "v1"` for immediate single-action decisions:
 {{
   "action": "BUY | SELL | HOLD",
