@@ -13,7 +13,7 @@ from verumtrade.agents.trader.decision_brief import (
 from verumtrade.agents.utils.agent_runtime.evidence_graph import format_evidence_projection
 from verumtrade.agents.utils.agent_runtime.time_horizon import get_time_horizon_spec
 from verumtrade.dataflows.config import get_config
-from verumtrade.execution.decision_guard import build_market_snapshot, reference_quote_from_state
+from verumtrade.execution.decision_guard import canonical_market_snapshot
 from verumtrade.graph.debate_schema import (
     citable_evidence_ids_from_state,
     degrade_or_raise,
@@ -45,11 +45,10 @@ def create_trader(llm, memory):
         market_research_report = state["market_report"]
         portfolio_context = state.get("portfolio_context", "")
         market_session_context = state.get("market_session_context", "")
-        market_snapshot = state.get("market_snapshot", {}) or build_market_snapshot(
+        market_snapshot = canonical_market_snapshot(
+            state,
             symbol=company_name,
             market_report=market_research_report,
-            quote=reference_quote_from_state(state),
-            structured_decision=None,
             snapshot_source=get_config().get("decision_snapshot_source", "executor_quote_first"),
         )
 

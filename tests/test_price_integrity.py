@@ -86,10 +86,16 @@ def test_history_after_as_of_is_ignored():
     assert closes[-1][0] == "2026-11-18" and splits == []
 
 
-def test_no_split_and_no_quote_adds_nothing_to_prompts():
+def test_no_split_and_no_quote_adds_only_the_reference_close():
     info = build_price_integrity("X", "2026-11-24", history_fetch=lambda *_a: "Date,Close\n2026-11-23,5",
                                  quote_fetch=lambda _t: {}, now=NOW)
-    assert format_price_integrity(info) == ""
+    text = format_price_integrity(info)
+    assert "split" not in text.lower() and "Current quote" not in text
+    assert "Reference price: last verified daily close 5.00 on 2026-11-23" in text
+
+
+def test_nothing_known_adds_nothing_to_prompts():
+    assert format_price_integrity({"splits": [], "quote": None, "last_close": None}) == ""
 
 
 def test_verdict_reaches_debate_projection():

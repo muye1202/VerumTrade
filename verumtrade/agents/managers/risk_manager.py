@@ -16,7 +16,7 @@ from verumtrade.agents.utils.agent_runtime.evidence_graph import (
     format_evidence_projection,
 )
 from verumtrade.agents.trader.decision_brief import build_trader_plan_v1
-from verumtrade.execution.decision_guard import build_market_snapshot, reference_quote_from_state
+from verumtrade.execution.decision_guard import canonical_market_snapshot
 from verumtrade.agents.utils.market_data.macro_regime import format_macro_regime_markdown
 from verumtrade.agents.utils.market_data.pullback_vulnerability import (
     format_pullback_vulnerability_markdown,
@@ -76,11 +76,10 @@ def create_risk_manager(llm, memory):
             past_memory_str += rec["recommendation"] + "\n\n"
 
         portfolio_context = state.get("portfolio_context", "")
-        market_snapshot = state.get("market_snapshot", {}) or build_market_snapshot(
+        market_snapshot = canonical_market_snapshot(
+            state,
             symbol=company_name,
             market_report=market_research_report,
-            quote=reference_quote_from_state(state),
-            structured_decision=None,
             snapshot_source=config.get("decision_snapshot_source", "executor_quote_first"),
         )
         trader_plan_v1 = state.get("trader_plan_v1")
@@ -399,7 +398,8 @@ Use `decision_version: "v2"` for conditional scenario playbooks:
 }}
 
 Validation-critical constraints:
-- For EVERY action (BUY/SELL/HOLD), provide numeric `stop_loss` and `take_profit`.
+- For EVERY action (BUY/SELL/HOLD), provide numeric `stop_loss` and `take_profit` (v1: at top level; v2: inside each branch's `action_template`).
+- In v2, do NOT put `stop_loss`/`take_profit` at the top level: the plan's headline levels are copied from ONE branch (the highest-priority BUY/SELL branch). Never combine the stop of one branch with the target of another.
 - BUY requires at least one of: `quantity` or `position_size_pct`.
 - SELL requires explicit `quantity`.
 - LIMIT requires `limit_price`.

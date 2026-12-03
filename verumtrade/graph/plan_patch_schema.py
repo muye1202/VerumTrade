@@ -40,7 +40,12 @@ def validate_plan_patches(
     results: list[PatchValidationResult] = []
 
     for raw in patches or []:
-        patch, normalized = _normalize_patch(dict(raw or {}), target_plan_version)
+        raw = dict(raw or {})
+        # Set by unique_patch_ids, not part of the patch schema.
+        original_patch_id = raw.pop("original_patch_id", None)
+        patch, normalized = _normalize_patch(raw, target_plan_version)
+        if original_patch_id:
+            normalized["patch_id"] = original_patch_id
         patch_id = str(patch.get("patch_id") or "").strip()
         evidence_trace = _trace_cited_evidence(patch, valid_evidence, aliases)
         if evidence_trace:
@@ -201,7 +206,34 @@ def extract_plan_patches_from_text(text: Any) -> list[dict[str, Any]]:
     for obj in _json_objects(content):
         if str(obj.get("patch_id") or "").strip() and str(obj.get("field") or "").strip():
             patches.append(obj)
-    return patches
+    return unique_patch_ids(patches)
+
+
+def unique_patch_ids(patches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One ID per distinct patch across the whole risk debate.
+
+    Analysts restart their numbering each round, so a later round's different patch can reuse an
+    earlier ID (``safe_patch_002`` twice). An exact repeat (same ID and content, e.g. a patch
+    quoted again) is dropped; a different patch under a used ID becomes ``<id>_r2``, ``<id>_r3``...
+    in debate order, with the model's ID kept as ``original_patch_id``.
+    """
+    seen: dict[str, list[str]] = {}
+    used: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for patch in patches:
+        pid = str(patch.get("patch_id") or "").strip()
+        body = json.dumps({k: v for k, v in patch.items() if k != "patch_id"}, sort_keys=True, default=str)
+        if body in seen.get(pid, []):
+            continue
+        seen.setdefault(pid, []).append(body)
+        if pid in used:
+            n = 2
+            while f"{pid}_r{n}" in used:
+                n += 1
+            patch = {**patch, "patch_id": f"{pid}_r{n}", "original_patch_id": pid}
+        used.add(str(patch["patch_id"]))
+        out.append(patch)
+    return out
 
 
 def _patch_rejection_reason(

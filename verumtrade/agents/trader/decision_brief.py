@@ -430,13 +430,21 @@ def apply_trader_self_audit(
 
     stop_loss = _float_or_none(repaired.get("stop_loss"))
     take_profit = _float_or_none(repaired.get("take_profit"))
+    # A HOLD places no order, so missing stop/take-profit is expected there, not a failed audit;
+    # it is still recorded in compiler_checks.
+    holding = str(repaired.get("recommended_action") or "HOLD").upper() == "HOLD"
+    notes: list[str] = []
     if not _scenario_complete(scenario_analysis):
         if stop_loss is None or take_profit is None:
-            violations.append("STOP_LOSS/TAKE_PROFIT withheld because the scenario levels are incomplete.")
+            (notes if holding else violations).append(
+                "STOP_LOSS/TAKE_PROFIT withheld because the scenario levels are incomplete."
+            )
     elif reference_price is None:
         # Levels cannot be derived without a quote; leave them missing rather than invent them.
         if stop_loss is None or take_profit is None:
-            violations.append("STOP_LOSS/TAKE_PROFIT withheld because the reference price is missing.")
+            (notes if holding else violations).append(
+                "STOP_LOSS/TAKE_PROFIT withheld because the reference price is missing."
+            )
     else:
         if stop_loss is None:
             violations.append("STOP_LOSS missing or non-numeric.")
@@ -499,7 +507,7 @@ def apply_trader_self_audit(
                 repairs.append(f"cleared {key} for HOLD")
 
     repaired["compiler_checks"] = list(
-        dict.fromkeys([*(repaired.get("compiler_checks") or []), *violations])
+        dict.fromkeys([*(repaired.get("compiler_checks") or []), *violations, *notes])
     )
     repaired["canonical_json_contract"] = _canonical_contract(
         repaired,
@@ -1151,6 +1159,28 @@ def _canonical_contract(
         }
 
     bull_target = _positive_price((scenario_analysis.get("bull_case") or {}).get("target_price"))
+    if bull_target is None and _positive_price(reference_price) is not None:
+        # The price is known but the thesis gave no long target (e.g. a HOLD thesis whose planning
+        # levels describe the bear case). Say so: "no reference price" would misstate the cause.
+        missing = [str(item) for item in scenario_analysis.get("missing_inputs") or [] if str(item)]
+        reason = "; ".join(dict.fromkeys(missing)) or "the thesis defines no long target"
+        bearish = scenario_analysis.get("bearish_levels") or {}
+        trigger = _positive_price(bearish.get("bear_thesis_invalidation"))
+        hint = (
+            f" A close above {trigger:.2f} would invalidate the bear-case levels (a possible long trigger,"
+            " not a long stop); a long branch needs its own stop and target."
+            if trigger is not None
+            else ""
+        )
+        return _hold_only_contract(
+            compiler,
+            ticker=ticker,
+            time_horizon=time_horizon,
+            branch_id="await_long_levels",
+            event_key="long_levels_defined",
+            branch_rationale=f"No long branch at reference {float(reference_price):.2f}: {reason}.{hint}",
+            rationale="No long-shaped target/stop in the thesis; BUY branch withheld.",
+        )
     if bull_target is None:
         # Without a price level the branch cannot be conditioned on price; an unconditioned
         # BUY branch would fire at any price, so emit a HOLD branch gated on manual confirmation.

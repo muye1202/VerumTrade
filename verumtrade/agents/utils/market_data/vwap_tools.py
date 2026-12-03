@@ -12,8 +12,9 @@ Requirements:
 import os
 import logging
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Annotated, Optional, Dict, Any, List
+from zoneinfo import ZoneInfo
 import asyncio
 
 from langchain_core.tools import tool
@@ -21,6 +22,29 @@ from langchain_core.tools import tool
 from verumtrade.dataflows.vendors.shared.point_in_time import point_in_time_tool
 
 logger = logging.getLogger(__name__)
+
+# Alpaca reads a naive datetime as UTC, so every request window is built in US/Eastern.
+ET = ZoneInfo("America/New_York")
+EXTENDED_OPEN, REGULAR_OPEN, REGULAR_CLOSE, EXTENDED_CLOSE = dtime(4, 0), dtime(9, 30), dtime(16, 0), dtime(20, 0)
+
+
+def _et_window(day: datetime, start: dtime, end: dtime) -> tuple[datetime, datetime]:
+    """``day``'s ``start``..``end`` as timezone-aware US/Eastern datetimes (DST-correct)."""
+    d = day.date()
+    return datetime.combine(d, start, tzinfo=ET), datetime.combine(d, end, tzinfo=ET)
+
+
+def _et_time(stamp: Any) -> Optional[dtime]:
+    if not isinstance(stamp, datetime):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(ET).time()
+
+
+def _is_regular_session(stamp: Any) -> bool:
+    t = _et_time(stamp)
+    return t is not None and REGULAR_OPEN <= t < REGULAR_CLOSE
 
 
 def _get_alpaca_client():
@@ -213,8 +237,9 @@ async def get_intraday_vwap_position(
             request_cls=StockBarsRequest,
             symbol_or_symbols=symbol,
             timeframe=TimeFrame.Minute,
-            start=target_date.replace(hour=4, minute=0),  # Pre-market start
-            end=target_date.replace(hour=20, minute=0),   # After-hours end
+            # 04:00-20:00 ET (pre-market through after-hours), not 04:00-20:00 UTC.
+            start=_et_window(target_date, EXTENDED_OPEN, EXTENDED_CLOSE)[0],
+            end=_et_window(target_date, EXTENDED_OPEN, EXTENDED_CLOSE)[1],
         )
 
         bars = _symbol_bars(bars_response, symbol)
@@ -244,7 +269,25 @@ async def get_intraday_vwap_position(
         if not bar_list:
             return f"No bar data for {symbol} on {curr_date}."
 
-        # Current values (last bar)
+        # VWAP, range and the price are regular-session figures (09:30-16:00 ET). Pre-market and
+        # after-hours bars are reported separately: the last bar of the day is often an after-hours
+        # print, which is not the close.
+        all_bars = bar_list
+        regular = [b for b in all_bars if _is_regular_session(b["timestamp"])]
+        extended_last = all_bars[-1] if all_bars and not _is_regular_session(all_bars[-1]["timestamp"]) else None
+        if regular:
+            bar_list = regular
+        last_regular_time = _et_time(bar_list[-1]["timestamp"])
+        stamp = last_regular_time.strftime("%H:%M") if last_regular_time else "?"
+        session_over = _et_window(target_date, REGULAR_CLOSE, REGULAR_CLOSE)[0] <= datetime.now(ET)
+        if regular and session_over:
+            price_label = f"Regular-session close (last bar {stamp} ET)"
+        elif regular:
+            price_label = f"Last regular-session price ({stamp} ET bar; session still open)"
+        else:
+            price_label = "Last price (no regular-session bars; extended hours only)"
+
+        # Current values (last regular-session bar)
         current_bar = bar_list[-1]
         current_price = current_bar["close"]
 
@@ -340,10 +383,28 @@ async def get_intraday_vwap_position(
 
         interpretation_text = "\n".join(f"• {i}" for i in interpretations)
 
+        feed_note = f"{feed} feed" if feed else "feed unknown"
+        if feed == "IEX":
+            volume_line = (
+                f"- IEX-only session volume: {session_volume:,} shares (one exchange, NOT total market volume; "
+                "do not use it for participation or volume-ratio claims)"
+            )
+        else:
+            volume_line = f"- Session volume: {session_volume:,} shares"
+        extended_line = ""
+        if extended_last is not None:
+            ext_t = _et_time(extended_last["timestamp"])
+            extended_line = (
+                f"\n- Extended-hours last trade: ${extended_last['close']:.2f} at "
+                f"{ext_t.strftime('%H:%M') if ext_t else '?'} ET (not the close; excluded from VWAP and range)"
+            )
+
         return f"""## Intraday VWAP Analysis: {symbol} ({curr_date})
+Bars: 1-minute, {feed_note}. VWAP, range and price use regular-session bars (09:30-16:00 ET) only.
+The IEX last trade can differ from the official consolidated close; prefer the daily close from price history.
 
 ### Current Position
-- **Price**: ${current_price:.2f}
+- **{price_label}**: ${current_price:.2f}{extended_line}
 - **Session VWAP**: ${session_vwap:.2f}
 - **Position**: {position_emoji} {position} VWAP ({vwap_deviation:+.2f}%)
 
@@ -354,9 +415,9 @@ async def get_intraday_vwap_position(
 - VWAP trend: {vwap_trend}
 
 ### Price Context
-- Session range: ${session_low:.2f} - ${session_high:.2f} ({range_pct:.1f}%)
-- Current in range: {range_position:.0f}% (0%=low, 100%=high)
-- Session volume: {session_volume:,} shares
+- Regular-session range: ${session_low:.2f} - ${session_high:.2f} ({range_pct:.1f}%)
+- Price in range: {range_position:.0f}% (0%=low, 100%=high)
+{volume_line}
 - Volume source: {_volume_source(feed)}
 
 ### Trading Interpretation
@@ -418,8 +479,9 @@ async def get_multi_day_vwap_context(
             request_cls=StockBarsRequest,
             symbol_or_symbols=symbol,
             timeframe=TimeFrame.Day,
-            start=start_date,
-            end=end_date + timedelta(days=1),
+            # Whole ET days: start_date 00:00 ET through end_date 23:59 ET.
+            start=_et_window(start_date, dtime(0, 0), dtime(0, 0))[0],
+            end=_et_window(end_date, dtime(23, 59), dtime(23, 59))[1],
         )
         
         bars = _symbol_bars(bars_response, symbol)[-lookback_days:]  # Last N trading days
@@ -512,7 +574,7 @@ async def get_multi_day_vwap_context(
 ### Swing Trading Implications
 - **Trend confirmation**: {'✅ Bullish bias confirmed' if pct_days_above >= 60 else '✅ Bearish bias confirmed' if pct_days_above <= 40 else '⚠️ No clear trend'}
 - **Multi-day VWAP as support/resistance**: ${multi_day_vwap:.2f}
-- **Volume trend**: Avg {avg_volume:,.0f} shares/day
+- **Volume trend**: Avg {avg_volume:,.0f} shares/day{' (IEX only, not total market volume)' if feed == 'IEX' else ''}
 - Volume source: {_volume_source(feed)}
 """
 

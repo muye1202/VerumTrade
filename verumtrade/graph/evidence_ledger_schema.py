@@ -31,6 +31,7 @@ class EvidenceLedgerItem(TypedDict, total=False):
     source_node_id: str
     criticality: float
     source_type: str
+    event_date: str
     provenance: dict[str, Any]
 
 
@@ -129,6 +130,9 @@ def build_evidence_ledger(state: dict[str, Any] | None) -> list[EvidenceLedgerIt
         }
         item["criticality"] = _criticality(item)
         item["source_type"] = str(fact.get("source_type") or "vendor")
+        if fact.get("event_date"):
+            # When a scheduled event takes place; observed_at is when it was known.
+            item["event_date"] = str(fact["event_date"])
         provenance = _ledger_provenance(fact)
         if provenance:
             item["provenance"] = provenance

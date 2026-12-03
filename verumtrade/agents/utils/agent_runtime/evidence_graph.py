@@ -36,6 +36,7 @@ class EvidenceFact(TypedDict, total=False):
     quality: str
     source_type: str
     source_ids: List[str]
+    event_date: str  # scheduled events: when it happens (as_of is when it was known)
     provenance: Dict[str, Any]
 
 
@@ -173,9 +174,26 @@ def _normalize_fact(raw: Any) -> EvidenceFact | None:
     }
     if raw.get("source_ids"):
         fact["source_ids"] = [str(item) for item in raw.get("source_ids") or [] if str(item)]
+    if str(raw.get("event_date") or "").strip():
+        fact["event_date"] = str(raw["event_date"]).strip()
     if isinstance(raw.get("provenance"), dict):
         fact["provenance"] = dict(raw["provenance"])
     return fact
+
+
+def _event_observation_dates(raw_event: dict[str, Any], packet_as_of: str) -> tuple[str, str]:
+    """(when the event was known, when it happens) for a catalyst event.
+
+    ``as_of``/``observed_at`` must be when the fact was available, not when the event takes place:
+    a scheduled earnings date after the analysis date is known at detection (the bundle's run date),
+    and stamping it with its own future date made it look like look-ahead. A past event's date is
+    when it became known, unless that is after detection.
+    """
+    event_date = str(raw_event.get("event_time") or "").strip()
+    known = str(raw_event.get("detected_at") or packet_as_of or "").strip()
+    if event_date and (not known or event_date[:10] <= known[:10]):
+        return event_date, event_date
+    return known, event_date
 
 
 def _facts_from_catalyst_bundle(packet: dict[str, Any]) -> list[EvidenceFact]:
@@ -197,6 +215,7 @@ def _facts_from_catalyst_bundle(packet: dict[str, Any]) -> list[EvidenceFact]:
         claim = str(raw_event.get("title") or raw_event.get("summary") or "").strip()
         if not event_id or not claim:
             continue
+        observed, event_date = _event_observation_dates(raw_event, as_of)
         fact = _normalize_fact(
             {
                 "id": event_id,
@@ -205,7 +224,8 @@ def _facts_from_catalyst_bundle(packet: dict[str, Any]) -> list[EvidenceFact]:
                 "text": str(raw_event.get("summary") or claim).strip(),
                 "source": raw_event.get("source") or "catalyst_event_bundle",
                 "section": raw_event.get("event_type") or "event",
-                "as_of": raw_event.get("event_time") or raw_event.get("detected_at") or as_of,
+                "as_of": observed,
+                "event_date": event_date,
                 "confidence": raw_event.get("confidence", 0.75),
                 "quality": "normal",
                 "source_type": "vendor",
@@ -682,13 +702,16 @@ def _append_evidence_ledger(lines: list[str], state: Dict[str, Any]) -> None:
     lines.append("ADMISSIBLE EVIDENCE LEDGER")
     for item in ranked[:8]:
         supports = ", ".join(item.get("supports") or [])
+        claim = str(item.get("claim") or "")[:180]
+        if item.get("event_date"):
+            claim += f" (event date: {str(item['event_date'])[:10]})"
         lines.append(
             "- {evidence_id} [{polarity}, criticality {criticality:.2f}] {claim} "
             "(source_ref: {source_ref}; supports: {supports})".format(
                 evidence_id=item.get("evidence_id"),
                 polarity=item.get("polarity", "neutral"),
                 criticality=float(item.get("criticality", 0.0) or 0.0),
-                claim=str(item.get("claim") or "")[:180],
+                claim=claim,
                 source_ref=item.get("source_ref", ""),
                 supports=supports or "none",
             )

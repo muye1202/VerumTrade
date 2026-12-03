@@ -36,6 +36,11 @@ def _to_float(value: Any) -> Optional[float]:
 # the start of a date.
 _PRICE_LABEL = r"(?:last close|current price|closing price)"
 _NOT_PERCENT = r"(?!\d|[.,]\d|\s*%|[-/]\d)"
+# A bare "close" is the stock's close unless it names another session or a condition.
+_BARE_CLOSE_GUARD = (
+    r"(?<![\w-])(?<!prior )(?<!previous )(?<!prev )(?<!prior day )(?<!yesterday's )(?<!weekly )"
+    r"(?<!monthly )(?<!stop )(?<!target )(?<!a )(?<!any )(?<!daily )(?<!3 )"
+)
 
 
 def extract_last_close_from_market_report(market_report: str) -> Optional[float]:
@@ -46,6 +51,9 @@ def extract_last_close_from_market_report(market_report: str) -> Optional[float]
         # "Current price for SNDK is $1,694.98"
         rf"\b{_PRICE_LABEL}\b[^$\n%]{{0,48}}\$\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
         rf"\b(?:sitting|trading|closed) at\s*\**\s*~?\$\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
+        # Bare "Close 731.58 vs SMA50", "| Close | 731.58 |", "close: $731.58", "the close was 731.58".
+        # Not "prior/previous close" (another session) and not "close above/below/> 876" (a trigger).
+        rf"{_BARE_CLOSE_GUARD}\bclose\b\s*\**\s*(?:[:=]|\bwas\b)?\s*\**\s*\|?\s*\**\s*~?\$?\s*{_NUMBER_PATTERN}{_NOT_PERCENT}",
     ]
     for pat in patterns:
         m = re.search(pat, text, flags=re.IGNORECASE)
@@ -163,13 +171,45 @@ def reference_quote_from_state(state: Dict[str, Any]) -> Optional[Dict[str, Any]
 
 
 def verified_close_from_state(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Last close on or before the analysis date from the thesis compiler's price history."""
+    """Last close on or before the analysis date, from verified daily price history.
+
+    The thesis compiler's ``price_context`` wins once it has run. Before that (analysts,
+    bull/bear debate, research manager) the close comes from ``price_integrity``, built from
+    a daily series before any model runs, so every stage of a past-date run shares one anchor
+    instead of a price parsed out of report prose.
+    """
     context = state.get("price_context") or {}
     close = _to_float(context.get("last_close"))
+    if close is not None and close > 0:
+        return {"value": close, "date": str(context.get("last_close_date") or ""),
+                "source": str(context.get("source") or ""),
+                "daily_volatility": _to_float(context.get("daily_volatility"))}
+    integrity = state.get("price_integrity") or {}
+    close = _to_float(integrity.get("last_close"))
     if close is None or close <= 0:
         return None
-    return {"value": close, "date": str(context.get("last_close_date") or ""), "source": str(context.get("source") or ""),
-            "daily_volatility": _to_float(context.get("daily_volatility"))}
+    return {"value": close, "date": str(integrity.get("last_close_date") or ""), "source": "price_integrity",
+            "daily_volatility": None}
+
+
+def canonical_market_snapshot(
+    state: Dict[str, Any],
+    *,
+    symbol: str = "",
+    market_report: Optional[str] = None,
+    snapshot_source: str = "executor_quote_first",
+) -> Dict[str, Any]:
+    """The run's market snapshot for a prompt: the state's snapshot, or one built from the
+    point-in-time quote and the market report, anchored on the verified close when no quote
+    backs it (see ``apply_verified_close_fallback``)."""
+    snapshot = state.get("market_snapshot") or build_market_snapshot(
+        symbol=symbol or str(state.get("company_of_interest") or ""),
+        market_report=str(state.get("market_report") or "") if market_report is None else market_report,
+        quote=reference_quote_from_state(state),
+        structured_decision=None,
+        snapshot_source=snapshot_source,
+    )
+    return apply_verified_close_fallback(snapshot, verified_close_from_state(state))
 
 
 def apply_verified_close_fallback(

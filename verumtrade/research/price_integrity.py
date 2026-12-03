@@ -303,6 +303,14 @@ def format_price_integrity(info: dict[str, Any] | None) -> str:
                 "close; use the quote as the current price."
             )
         lines.append(line)
+    elif _to_float(info.get("last_close")) and info.get("last_close_date"):
+        # Past-date run (no point-in-time quote): the verified close is the reference price for
+        # every stage, so the debate argues from the same anchor the thesis and plan will use.
+        lines.append(
+            f"- Reference price: last verified daily close {float(info['last_close']):.2f} on "
+            f"{info['last_close_date']} (price history, not a live quote). Use it as the current price; "
+            "prices quoted in analyst reports or intraday tool output do not override it."
+        )
     if not lines:
         return ""
     return "PRICE INTEGRITY (checked in code, not by a model):\n" + "\n".join(lines)

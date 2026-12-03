@@ -504,12 +504,51 @@ def validate_v2_decision(
         elif isinstance(norm["default_action"], dict):
             action = str(norm["default_action"].get("action") or "HOLD").upper()
         norm["action"] = action if action in _ALLOWED_ACTIONS else "HOLD"
+        norm.update(_v2_summary_levels(norm, decision))
         _attach_final_trace_fields(norm, decision)
 
     except Exception as e:
         return None, str(e)
 
     return norm, None
+
+
+def _v2_summary_levels(norm: Dict[str, Any], decision: Dict[str, Any]) -> Dict[str, Any]:
+    """One branch's stop/take-profit as the plan's headline levels.
+
+    A v2 plan's levels live in its branches; a top-level ``stop_loss``/``take_profit`` written by
+    the model can mix branches (the widest stop from one, the highest target from another), which
+    no single order would ever use. Rule: the immediate branch, else the highest-priority BUY/SELL
+    branch, else the highest-priority branch. Top-level values that do not match that branch are
+    reported in ``ignored_top_level_levels`` and never reach an order (the normalized v2 decision
+    carries no top-level stop_loss/take_profit).
+    """
+    branches = norm.get("execution_plan") or []
+    chosen = None
+    if norm.get("immediate_branch_id"):
+        chosen = next((b for b in branches if b["branch_id"] == norm["immediate_branch_id"]), None)
+    if chosen is None:
+        chosen = next((b for b in branches if _is_order(b.get("action_template"))), None)
+    if chosen is None and branches:
+        chosen = branches[0]
+    if chosen is None:
+        return {}
+    template = chosen.get("action_template") or {}
+    summary = {
+        "branch_id": chosen["branch_id"],
+        "stop_loss": template.get("stop_loss"),
+        "take_profit": template.get("take_profit"),
+        "rule": "immediate branch, else highest-priority BUY/SELL branch, else highest-priority branch",
+    }
+    out: Dict[str, Any] = {"summary_levels": summary}
+    raw = {k: _num(decision.get(k)) for k in ("stop_loss", "take_profit")}
+    mismatched = {k: v for k, v in raw.items() if v is not None and v != summary[k]}
+    if mismatched:
+        out["ignored_top_level_levels"] = {
+            **mismatched,
+            "reason": f"top-level levels do not match branch '{chosen['branch_id']}'; summary_levels is authoritative",
+        }
+    return out
 
 
 def _is_order(template: Any) -> bool:
