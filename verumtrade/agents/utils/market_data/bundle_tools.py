@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Dict
+from typing import Annotated, Any, Dict, Optional
 
 from langchain_core.tools import tool
 
@@ -1411,6 +1411,24 @@ async def get_news_data_bundle(
     )
 
 
+def _market_context_numbers(price_text: str) -> dict[str, Any]:
+    """Last close, 1D/5D returns and volume ratio read from the price-action summary text."""
+
+    def grab(pattern: str) -> Optional[float]:
+        m = re.search(pattern, price_text)
+        try:
+            return float(m.group(1)) if m else None
+        except ValueError:
+            return None
+
+    return {
+        "last_close": grab(r"Last close:\s*(-?[\d.]+)"),
+        "one_day_return_pct": grab(r"\b1D\s+(-?[\d.]+)%"),
+        "five_day_return_pct": grab(r"\b5D\s+(-?[\d.]+)%"),
+        "volume_ratio": grab(r"\brel\s+(-?[\d.]+)"),
+    }
+
+
 def _events_from_news_items(
     items: list[dict[str, Any]],
     *,
@@ -1623,10 +1641,7 @@ async def get_catalyst_event_bundle(
         "recent_filings": filings[:10],
         "macro_events": macro_events,
         "market_context": {
-            "last_close": None,
-            "one_day_return_pct": None,
-            "five_day_return_pct": None,
-            "volume_ratio": None,
+            **_market_context_numbers(price_text),
             "price_volume_shock": shock,
             "summary": price_text[:1000],
         },

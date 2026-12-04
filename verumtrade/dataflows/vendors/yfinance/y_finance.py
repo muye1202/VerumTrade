@@ -267,7 +267,8 @@ def _get_stock_stats_bulk(
         
         os.makedirs(config["data_cache_dir"], exist_ok=True)
         
-        cache_prefix = "YFin" if vendor != "alpaca" else "Alpaca"
+        # Same prefix as StockstatsUtils: older "Alpaca" cache files hold unadjusted bars.
+        cache_prefix = "YFin" if vendor != "alpaca" else "AlpacaSplitAdj"
         data_file = os.path.join(
             config["data_cache_dir"],
             f"{symbol}-{cache_prefix}-data-{start_date_str}-{end_date_str}.csv",
@@ -320,15 +321,20 @@ def _get_stock_stats_bulk(
     
     # Calculate the indicator for all rows at once
     df[indicator]  # This triggers stockstats to calculate the indicator
-    
+    from .stockstats_utils import short_history_notes
+
+    notes = short_history_notes(df, indicator)
+
     # Create a dictionary mapping date strings to indicator values
     result_dict = {}
-    for _, row in df.iterrows():
+    for idx, row in df.iterrows():
         date_str = row["Date"]
         indicator_value = row[indicator]
-        
+
+        if idx in notes:
+            result_dict[date_str] = notes[idx]
         # Handle NaN/None values
-        if pd.isna(indicator_value):
+        elif pd.isna(indicator_value):
             result_dict[date_str] = "N/A"
         else:
             result_dict[date_str] = str(indicator_value)

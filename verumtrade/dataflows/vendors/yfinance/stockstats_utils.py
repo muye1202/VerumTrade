@@ -1,9 +1,32 @@
+import re
+
 import pandas as pd
 import yfinance as yf
 from stockstats import wrap
 from typing import Annotated
 import os
 from ...config import get_config, DATA_DIR
+
+
+_SMA_NAME = re.compile(r"^close_(\d+)_sma$")
+
+
+def short_history_notes(df, indicator: str) -> dict:
+    """Row label -> note for SMA rows that have fewer closes behind them than the window.
+
+    stockstats averages whatever exists, so a 140-session IPO got a "200 SMA". Those rows
+    are not that indicator; report them as N/A with the reason instead.
+    """
+    m = _SMA_NAME.match(str(indicator))
+    if not m or "close" not in df.columns:
+        return {}
+    window = int(m.group(1))
+    sessions = pd.to_numeric(df["close"], errors="coerce").notna().cumsum()
+    return {
+        idx: f"N/A: only {int(n)} sessions of history (needs {window})"
+        for idx, n in sessions.items()
+        if n < window
+    }
 
 
 class StockstatsUtils:
@@ -103,9 +126,12 @@ class StockstatsUtils:
             curr_date = curr_dt.strftime("%Y-%m-%d")
 
         df[indicator]  # trigger stockstats to calculate the indicator
+        notes = short_history_notes(df, indicator)
         matching_rows = df[df["Date"].str.startswith(curr_date)]
 
         if not matching_rows.empty:
+            if matching_rows.index[0] in notes:
+                return notes[matching_rows.index[0]]
             indicator_value = matching_rows[indicator].values[0]
             return indicator_value
         else:

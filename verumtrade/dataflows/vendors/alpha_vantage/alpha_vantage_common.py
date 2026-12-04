@@ -52,6 +52,13 @@ class AlphaVantageRateLimitError(Exception):
     """Exception raised when Alpha Vantage API rate limit is exceeded."""
     pass
 
+
+class AlphaVantageNoticeError(ValueError):
+    """Alpha Vantage answered with only a notice (premium endpoint, bad symbol), no data."""
+
+
+_NOTICE_KEYS = {"Information", "Note", "Error Message"}
+
 def _make_api_request(function_name: str, params: dict) -> dict | str:
     """Helper function to make API requests and handle responses.
     
@@ -100,6 +107,13 @@ def _make_api_request(function_name: str, params: dict) -> dict | str:
                     raise AlphaVantageRateLimitError(
                         f"Alpha Vantage rate limit exceeded: {redact_secrets(info_message)}"
                     )
+            # A reply that is only a notice is not data: raise so the router records an error
+            # and tries the next vendor instead of passing the notice on as a result.
+            if isinstance(response_json, dict) and response_json and set(response_json) <= _NOTICE_KEYS:
+                notice = " ".join(str(v) for v in response_json.values())
+                raise AlphaVantageNoticeError(
+                    f"Alpha Vantage {function_name} returned a notice, not data: {redact_secrets(notice)[:200]}"
+                )
         except json.JSONDecodeError:
             # Response is not JSON (likely CSV data), which is normal
             pass

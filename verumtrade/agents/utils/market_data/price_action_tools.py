@@ -100,6 +100,24 @@ def _num(x: Optional[float], digits: int = 2) -> str:
         return "N/A"
 
 
+# Calendar days that hold at least 200 sessions, so SMA200 is a real 200-day average.
+_MA_HISTORY_DAYS = 320
+
+
+def _full_window_sma(close, window: int) -> Optional[float]:
+    """Mean of the last ``window`` closes, or None when there are fewer (e.g. a recent IPO)."""
+    s = close.dropna()
+    if len(s) < window:
+        return None
+    return float(s.iloc[-window:].mean())
+
+
+def _ma_text(value: Optional[float], window: int, sessions: int) -> str:
+    if value is not None:
+        return _num(value)
+    return f"N/A (only {sessions} sessions of history; needs {window})"
+
+
 def _last_n_series(df, col: str, n: int):
     s = df[col].dropna()
     if len(s) < 2:
@@ -136,10 +154,12 @@ async def get_price_action_summary(
 
     start_date = (curr_dt - timedelta(days=int(look_back_days))).strftime("%Y-%m-%d")
     end_date = curr_dt.strftime("%Y-%m-%d")
+    # Moving averages need more history than the context window; fetch enough for SMA200.
+    fetch_start = (curr_dt - timedelta(days=max(int(look_back_days), _MA_HISTORY_DAYS))).strftime("%Y-%m-%d")
 
     try:
         # The tool reports metrics computed from the series, so it needs every row (no compaction).
-        raw = await asyncio.to_thread(route_to_vendor_raw, "get_stock_data", symbol, start_date, end_date)
+        raw = await asyncio.to_thread(route_to_vendor_raw, "get_stock_data", symbol, fetch_start, end_date)
     except Exception as e:
         return f"Error: failed to fetch OHLCV for {symbol} ({start_date} → {end_date}): {e}"
     if isinstance(raw, str) and raw.lower().startswith("no data found"):
@@ -163,6 +183,13 @@ async def get_price_action_summary(
 
     if df.empty or len(df) < 5:
         return f"Not enough OHLCV data to compute metrics for {symbol} ({start_date} → {end_date})."
+    history_sessions = len(df)
+    first_bar = df.index[0].strftime("%Y-%m-%d")
+    # Metrics below use the requested context window; only the moving averages use the full history.
+    ma_close = df[cols.close].copy()
+    window_df = df[df.index >= pd.Timestamp(start_date)]
+    if len(window_df) >= 5:
+        df = window_df
 
     close = df[cols.close]
     high = df[cols.high]
@@ -172,6 +199,8 @@ async def get_price_action_summary(
 
     last_close = float(close.iloc[-1])
     prev_close = float(close.iloc[-2]) if len(close) >= 2 else None
+    last_date = close.index[-1].strftime("%Y-%m-%d")
+    prev_date = close.index[-2].strftime("%Y-%m-%d") if len(close) >= 2 else None
 
     # Trading-day returns for horizons that map to 1–2 months.
     def ret_n(n: int) -> Optional[float]:
@@ -179,6 +208,7 @@ async def get_price_action_summary(
             return None
         return float(close.iloc[-1] / close.iloc[-(n + 1)] - 1.0)
 
+    ret_1d = ret_n(1)
     ret_5d = ret_n(5)
     ret_21d = ret_n(21)  # ~1 month
     ret_42d = ret_n(42)  # ~2 months
@@ -206,8 +236,8 @@ async def get_price_action_summary(
 
     # Moving averages for trend context.
     ema_10 = close.ewm(span=10, adjust=False).mean().iloc[-1]
-    sma_50 = close.rolling(50, min_periods=10).mean().iloc[-1]
-    sma_200 = close.rolling(200, min_periods=50).mean().iloc[-1] if len(close) >= 50 else None
+    sma_50 = _full_window_sma(ma_close, 50)
+    sma_200 = _full_window_sma(ma_close, 200)
 
     # Volume & gap risk.
     vol_nonnull = volume.dropna()
@@ -241,13 +271,20 @@ async def get_price_action_summary(
     out = []
     out.append(f"## Price-action snapshot for {symbol.upper()} (daily)")
     out.append(f"- Window: {start_date} → {end_date} ({len(df)} trading days parsed)")
-    out.append(f"- Last close: {_num(last_close)} (prev: {_num(prev_close)})")
-    out.append(f"- Returns: 5D {_pct(ret_5d)} | 1M(21D) {_pct(ret_21d)} | 2M(42D) {_pct(ret_42d)} | 3M(63D) {_pct(ret_63d)}")
+    if first_bar > fetch_start:
+        out.append(f"- History: first bar {first_bar} ({history_sessions} sessions available)")
+    out.append(
+        f"- Last close: {_num(last_close)} on {last_date} (prev: {_num(prev_close)} on {prev_date or 'N/A'})"
+    )
+    out.append(f"- Returns: 1D {_pct(ret_1d)} | 5D {_pct(ret_5d)} | 1M(21D) {_pct(ret_21d)} | 2M(42D) {_pct(ret_42d)} | 3M(63D) {_pct(ret_63d)}")
     out.append(f"- Realized vol (ann., ~{vol_window_days}D): {_pct(rv_annual)}")
     out.append(f"- ATR(14): {_num(atr_14)} ({_pct(atr_pct)} of price)")
     out.append(f"- Volume: last {_num(last_vol, 0)} | avg({_min(vol_window_days, len(vol_nonnull))}D) {_num(vol_avg, 0)} | rel {_num(vol_rel, 2)}")
     out.append(f"- Overnight gap (avg abs, ~{vol_window_days}D): {_pct(gap_avg)}")
-    out.append(f"- Trend context: close vs EMA10 {_num(float(ema_10))}, SMA50 {_num(float(sma_50))}, SMA200 {_num(sma_200) if sma_200 is not None else 'N/A'}")
+    out.append(
+        f"- Trend context: close vs EMA10 {_num(float(ema_10))}, "
+        f"SMA50 {_ma_text(sma_50, 50, history_sessions)}, SMA200 {_ma_text(sma_200, 200, history_sessions)}"
+    )
     out.append("")
     out.append("| Key level | Price | Notes |")
     out.append("|---|---:|---|")
@@ -256,6 +293,21 @@ async def get_price_action_summary(
     out.append(f"| 60D high | {_num(hi_60)} | medium-term resistance |")
     out.append(f"| 60D low | {_num(lo_60)} | medium-term support |")
     out.append(f"| Drawdown from 60D high | {_pct(dd_60)} | negative = below recent high |")
+    # Each session's own move, so a multi-day run is not credited to the latest close.
+    recent = df.tail(6)
+    out.append("")
+    out.append("| Session | Close | Change vs prior close | Volume |")
+    out.append("|---|---:|---:|---:|")
+    prior = None
+    for idx, row in recent.iterrows():
+        c = float(row[cols.close])
+        if prior is not None:
+            v = row[cols.volume]
+            out.append(
+                f"| {idx.strftime('%Y-%m-%d')} | {_num(c)} | {_pct(c / prior - 1.0) if prior else 'N/A'} "
+                f"| {_num(v, 0) if v == v else 'N/A'} |"
+            )
+        prior = c
     return "\n".join(out)
 
 
