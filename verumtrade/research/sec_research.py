@@ -294,7 +294,7 @@ def financial_facts_packet(
         facts.append(_attach_verification(fact, None, identity["cik"], as_of))
     found = {item["metric"] for item in xbrl_facts}
     missing = [
-        {"section": metric, "issue": "no standard XBRL fact filed on or before as-of date"}
+        {"section": metric, "issue": "no current standard XBRL fact as of this date (series the issuer stopped reporting are left out)"}
         for metric in requested
         if metric not in found
     ]

@@ -15,10 +15,13 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any, Iterable, TypedDict
 
+# Concepts per metric in order of preference. Issuers change tags over time, so the
+# order only breaks ties: the concept with the most recent facts is used.
 METRIC_CONCEPTS: dict[str, list[tuple[str, str]]] = {
     "revenue": [
         ("us-gaap", "RevenueFromContractWithCustomerExcludingAssessedTax"),
         ("us-gaap", "Revenues"),
+        ("us-gaap", "RevenuesNetOfInterestExpense"),
         ("us-gaap", "SalesRevenueNet"),
     ],
     "gross_profit": [("us-gaap", "GrossProfit")],
@@ -26,13 +29,24 @@ METRIC_CONCEPTS: dict[str, list[tuple[str, str]]] = {
     "net_income": [("us-gaap", "NetIncomeLoss")],
     "eps_diluted": [("us-gaap", "EarningsPerShareDiluted")],
     "operating_cash_flow": [("us-gaap", "NetCashProvidedByUsedInOperatingActivities")],
-    "capex": [("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment")],
-    "cash": [("us-gaap", "CashAndCashEquivalentsAtCarryingValue")],
+    "capex": [
+        ("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment"),
+        ("us-gaap", "PaymentsToAcquireProductiveAssets"),
+    ],
+    "cash": [("us-gaap", "CashAndCashEquivalentsAtCarryingValue"), ("us-gaap", "CashAndDueFromBanks")],
     "inventory": [("us-gaap", "InventoryNet")],
-    "long_term_debt": [("us-gaap", "LongTermDebtNoncurrent"), ("us-gaap", "LongTermDebt")],
+    "long_term_debt": [
+        ("us-gaap", "LongTermDebtNoncurrent"),
+        ("us-gaap", "LongTermDebtAndCapitalLeaseObligations"),
+        ("us-gaap", "LongTermDebt"),
+        ("us-gaap", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"),
+    ],
     "shares_outstanding": [("dei", "EntityCommonStockSharesOutstanding")],
 }
 DEFAULT_METRICS = ["revenue", "gross_profit", "operating_income", "net_income", "eps_diluted"]
+# A series whose newest period ended longer ago than this was abandoned by the issuer.
+# An annual-only figure can legitimately be a year plus the 10-K/20-F filing delay old.
+MAX_FACT_AGE_DAYS = 500
 
 
 class XbrlFact(TypedDict, total=False):
@@ -100,19 +114,32 @@ def facts_as_of(
     metrics: Iterable[str] | None = None,
     periods: int = 4,
 ) -> list[XbrlFact]:
-    """Latest ``periods`` quarter/instant values plus the latest annual value per metric."""
+    """Latest ``periods`` quarter/instant values plus the latest annual value per metric.
+
+    Each metric uses the concept reported most recently. Series the issuer stopped
+    reporting are left out, so an old figure never stands in for a current one.
+    """
     cutoff = _parse_date(as_of) if as_of else None
+    oldest = (cutoff or date.today()) - timedelta(days=MAX_FACT_AGE_DAYS)
     out: list[XbrlFact] = []
     for metric in metrics or DEFAULT_METRICS:
+        best: list[XbrlFact] = []
         for taxonomy, concept in METRIC_CONCEPTS.get(metric, []):
             label, units = _concept_entries(companyfacts, taxonomy, concept)
             facts = _point_in_time_facts(metric, taxonomy, concept, label, units, cutoff)
-            if facts:
-                if metric not in NON_ADDITIVE_METRICS:
-                    facts.extend(_derive_fiscal_q4(facts))
-                out.extend(_select_recent(facts, periods))
-                break
+            if not facts:
+                continue
+            if metric not in NON_ADDITIVE_METRICS:
+                facts.extend(_derive_fiscal_q4(facts))
+            selected = _select_recent(facts, periods, oldest)
+            if selected and (not best or _newest_period(selected) > _newest_period(best)):
+                best = selected
+        out.extend(best)
     return out
+
+
+def _newest_period(facts: list[XbrlFact]) -> str:
+    return max(f["period_end"] for f in facts)
 
 
 def _point_in_time_facts(
@@ -220,7 +247,13 @@ def _derive_fiscal_q4(facts: list[XbrlFact]) -> list[XbrlFact]:
     return derived
 
 
-def _select_recent(facts: list[XbrlFact], periods: int) -> list[XbrlFact]:
+def _select_recent(facts: list[XbrlFact], periods: int, oldest: date) -> list[XbrlFact]:
+    """Most recent facts per period type, skipping types whose newest period ended before ``oldest``."""
+
+    def is_current(newest: XbrlFact) -> bool:
+        end = _parse_date(newest["period_end"])
+        return end is not None and end >= oldest
+
     selected: list[XbrlFact] = []
     for period_type, count in (("quarter", periods), ("instant", periods), ("annual", 1)):
         matching = sorted(
@@ -228,10 +261,12 @@ def _select_recent(facts: list[XbrlFact], periods: int) -> list[XbrlFact]:
             key=lambda f: f["period_end"],
             reverse=True,
         )
-        selected.extend(matching[:count])
+        if matching and is_current(matching[0]):
+            selected.extend(matching[:count])
     if not selected:
         # Only year-to-date figures exist; return them labeled rather than nothing.
-        selected = sorted(facts, key=lambda f: f["period_end"], reverse=True)[:periods]
+        recent = sorted(facts, key=lambda f: f["period_end"], reverse=True)[:periods]
+        selected = recent if recent and is_current(recent[0]) else []
     return selected
 
 
