@@ -265,7 +265,7 @@ def test_router_exposes_new_vendors():
     assert {"gdelt", "sec_edgar"} <= set(interface.VENDOR_METHODS["get_news"])
     assert "gdelt" in interface.VENDOR_METHODS["get_global_news"]
     assert "gdelt" in interface.VENDOR_METHODS["get_news_sentiment"]
-    assert set(interface.VENDOR_METHODS["get_social_posts"]) == {"arctic_shift", "bluesky"}
+    assert set(interface.VENDOR_METHODS["get_social_posts"]) == {"arctic_shift", "bluesky", "assetfeed"}
 
 
 def test_default_news_vendors():

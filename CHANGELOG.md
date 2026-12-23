@@ -8,6 +8,8 @@ All notable changes to VerumTrade are recorded here. The format follows
 
 ### Added
 
+- **Optional AssetFeed source for the social-posts tool**: daily mention counts and a sentiment
+  index for the analysed ticker. It does nothing unless `ASSETFEED_API_KEY` is set.
 - **Live demo in the browser** at <https://muye1202.github.io/VerumTrade/demo/>: the web app built
   with `VITE_STATIC_DEMO=1` replays recorded runs from static JSON, with no server and no keys. A
   Pages workflow publishes it with the landing page and example report.
