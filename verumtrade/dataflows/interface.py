@@ -16,6 +16,7 @@ from .vendors.sec_edgar.sec_edgar_vendor import fetch_recent_filings, fetch_comp
 from .vendors.gdelt.gdelt_vendor import get_news_gdelt, get_global_news_gdelt, get_news_sentiment_gdelt
 from .vendors.arctic_shift.arctic_shift_vendor import get_social_posts_reddit
 from .vendors.bluesky.bluesky_vendor import get_social_posts_bluesky
+from .vendors.assetfeed.assetfeed_vendor import get_social_posts_assetfeed
 from verumtrade.research.envelope import MODEL_SYNTHESIS_VENDORS, label_model_synthesis
 from .vendors.openai.openai import get_stock_news_openai, get_global_news_openai
 from .vendors.alpha_vantage.alpha_vantage import (
@@ -79,7 +80,7 @@ TOOLS_CATEGORIES = {
         ]
     },
     "social_data": {
-        "description": "Social posts (Reddit via Arctic Shift, Bluesky), point-in-time",
+        "description": "Social posts (Reddit via Arctic Shift, Bluesky) and AssetFeed daily counts, point-in-time",
         "tools": [
             "get_social_posts",
         ]
@@ -97,6 +98,7 @@ VENDOR_LIST = [
     "gdelt",
     "arctic_shift",
     "bluesky",
+    "assetfeed",
 ]
 
 
@@ -319,6 +321,7 @@ VENDOR_METHODS = {
     "get_social_posts": {
         "arctic_shift": get_social_posts_reddit,
         "bluesky": get_social_posts_bluesky,
+        "assetfeed": get_social_posts_assetfeed,
     },
 }
 

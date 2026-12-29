@@ -173,7 +173,9 @@ DEFAULT_CONFIG = {
         # Comma-separated = collect from each. Both are free and point-in-time; "none" turns
         # the tool off. Bluesky reads one search page per query unless BLUESKY_HANDLE and
         # BLUESKY_APP_PASSWORD are set (optional login, then up to 3 pages).
-        "social_data": "arctic_shift,bluesky",  # Options: arctic_shift (Reddit), bluesky, none
+        # assetfeed adds daily mention counts and a sentiment index; it does nothing unless
+        # ASSETFEED_API_KEY is set.
+        "social_data": "arctic_shift,bluesky,assetfeed",  # Options: arctic_shift (Reddit), bluesky, assetfeed, none
     },
 
     # Point-in-time cutoff for historical news/social vendors (gdelt, sec_edgar news,
